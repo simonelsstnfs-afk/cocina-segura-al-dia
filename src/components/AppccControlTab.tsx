@@ -28,16 +28,24 @@ import {
   SHIFT_LABELS,
   type AdminPendingWorkSummary,
   type CameraSpec,
+  type ChecklistGroup,
+  type DailyDraft,
+  type KitchenConfig,
   type SavedShiftRecord,
   type ShiftId,
 } from "@/lib/appcc-data";
 import { computeEquipmentReincidence } from "@/lib/audit-history";
+import type { DailyArchiveRecord } from "@/lib/daily-archive";
 import type { ChefRole, KitchenSchedule } from "@/lib/kitchen-schedule";
 import type { KitchenAccessLog } from "@/lib/kitchen-sync";
 
 interface AppccControlTabProps {
   kitchenId: string;
   currentUserId: string;
+  currentDraft: DailyDraft;
+  resolvedGroups?: ChecklistGroup[] | undefined;
+  resolvedCameras?: ReadonlyArray<CameraSpec> | undefined;
+  kitchenConfig?: KitchenConfig | undefined;
   outOfRange: Array<{ camera: CameraSpec; value: string }>;
   accion: string;
   quien: string;
@@ -68,7 +76,13 @@ interface AppccControlTabProps {
   onOpenSettings?: (() => void) | undefined;
   onRetryCloudSync: () => void;
   onExport: () => void;
-  onExportAuditRange: (records: SavedShiftRecord[], rangeLabel: string, fileSuffix: string) => void;
+  onExportAuditRange: (
+    records: SavedShiftRecord[],
+    rangeLabel: string,
+    fileSuffix: string,
+    dailyRecords?: DailyArchiveRecord[],
+    format?: "txt" | "csv",
+  ) => void;
   onSave: () => void;
   onCopyInvite: () => void;
   onSignOut: () => void;
@@ -77,6 +91,10 @@ interface AppccControlTabProps {
 export function AppccControlTab({
   kitchenId,
   currentUserId,
+  currentDraft,
+  resolvedGroups,
+  resolvedCameras,
+  kitchenConfig,
   outOfRange,
   accion,
   quien,
@@ -124,9 +142,14 @@ export function AppccControlTab({
   if (showAuditHistory) {
     return (
       <AppccAuditHistoryView
+        kitchenId={kitchenId}
+        currentDraft={currentDraft}
         history={history}
         todayKey={todayKey}
         isMainAdmin={isMainAdmin}
+        cameras={resolvedCameras}
+        groups={resolvedGroups}
+        kitchenConfig={kitchenConfig}
         onBack={() => setShowAuditHistory(false)}
         onExportRange={onExportAuditRange}
       />

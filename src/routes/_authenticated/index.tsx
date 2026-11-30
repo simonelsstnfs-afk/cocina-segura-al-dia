@@ -44,7 +44,11 @@ import {
   type ShowCookingCleaningRecord,
   type SuppliersWorkspaceState,
 } from "@/lib/appcc-data";
-import { buildAuditRangeReport } from "@/lib/audit-history";
+import {
+  buildOnDemandSanidadCsv,
+  buildOnDemandSanidadReport,
+  type DailyArchiveRecord,
+} from "@/lib/daily-archive";
 import {
   applyJarsUpdateToDraft,
   applyPeriodicTaskLastDoneToDraft,
@@ -607,6 +611,8 @@ function SharedAppccHome() {
       showCookingCleaning: { ...draft.showCookingCleaning },
       buffetOpening: normalizeBuffetOpening(draft.buffetOpening),
       periodicTasks: normalizePeriodicTasks(draft.periodicTasks),
+      temps: { ...draft.temps },
+      checks: { ...draft.checks },
       cuenta: userIdentity,
     };
 
@@ -646,33 +652,38 @@ function SharedAppccHome() {
     records: SavedShiftRecord[],
     rangeLabel: string,
     fileSuffix: string,
+    dailyRecords: DailyArchiveRecord[] = [],
+    format: "txt" | "csv" = "txt",
   ) => {
     const teamHeader = `${schedule.headChefName.toUpperCase()} Y ${schedule.sousChefName.toUpperCase()}`;
-    const reportText = buildAuditRangeReport({
-      records,
-      rangeLabel,
-      currentTemps: draft.temps,
-      fryers: draft.fryers,
-      fryerLimit: draft.fryerLimit,
-      dateKey: draft.dateKey,
-      jars: draft.jars,
-      quality: draft.quality,
-      showCookingCleaning: draft.showCookingCleaning,
-      teamHeader,
-      buffetOpening: draft.buffetOpening,
-      periodicTasks: draft.periodicTasks,
-      customGroups: resolvedGroups,
-      customCameras: resolvedCameras,
-      kitchenConfig,
+    const isCsv = format === "csv";
+    const content = isCsv
+      ? buildOnDemandSanidadCsv({
+          dailyRecords,
+          shiftRecords: records,
+          kitchenConfig,
+        })
+      : buildOnDemandSanidadReport({
+          dailyRecords,
+          shiftRecords: records,
+          rangeLabel,
+          teamHeader,
+          kitchenConfig,
+        });
+    const blob = new Blob([content], {
+      type: isCsv ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8",
     });
-    const blob = new Blob([reportText], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `informe-appcc-${fileSuffix}.txt`;
+    a.download = isCsv ? `datos-appcc-${fileSuffix}.csv` : `informe-appcc-${fileSuffix}.txt`;
     a.click();
     URL.revokeObjectURL(url);
-    toast.success("Informe del rango descargado para Sanidad ✓");
+    toast.success(
+      isCsv
+        ? "Hoja Excel (.csv) descargada con lecturas completas ✓"
+        : "Informe del rango descargado para Sanidad ✓",
+    );
   };
 
   const handleCopyInvite = async () => {
@@ -863,6 +874,10 @@ function SharedAppccHome() {
             <AppccControlTab
               kitchenId={kitchen.id}
               currentUserId={user.id}
+              currentDraft={draft}
+              resolvedGroups={resolvedGroups}
+              resolvedCameras={resolvedCameras}
+              kitchenConfig={kitchenConfig}
               outOfRange={outOfRange}
               accion={draft.accion}
               quien={currentQuien}

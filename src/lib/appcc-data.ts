@@ -134,6 +134,8 @@ export interface SavedShiftRecord {
   showCookingCleaning?: ShowCookingCleaningRecord;
   buffetOpening?: BuffetOpeningRecord;
   periodicTasks?: PeriodicTasksMap;
+  temps?: Record<string, string>;
+  checks?: Record<string, boolean>;
   cuenta?: string;
 }
 
@@ -342,7 +344,7 @@ export function resolveStaffDiningItems(
   ];
 }
 
-function formatBuffetOpeningReport(record: BuffetOpeningRecord, config?: KitchenConfig): string[] {
+export function formatBuffetOpeningReport(record: BuffetOpeningRecord, config?: KitchenConfig): string[] {
   const hotelOps = config?.hotelOps;
   const seasonalEnabled = config?.seasonalEnabled !== false;
   const resolvedBuffet = resolveBuffetOpeningItems(config, record.season);
@@ -518,7 +520,7 @@ export function calculateQualityProgress(
   return { completed, total };
 }
 
-function formatQualityReport(
+export function formatQualityReport(
   quality: QualityRecord,
   cameras?: ReadonlyArray<CameraSpec>,
   config?: KitchenConfig,
@@ -689,7 +691,7 @@ export function getJarsStatus(jars: JarsRecord, dateKey: string): string {
   return `Próximo cambio: ${next} (en ${daysBetweenDateKeys(dateKey, next)} día(s))`;
 }
 
-function formatJarsReport(jars: JarsRecord, dateKey: string): string[] {
+export function formatJarsReport(jars: JarsRecord, dateKey: string): string[] {
   const interval = parseIntervalDays(jars.intervalDays);
   return [
     `- Último cambio: ${jars.lastChange || "Sin registrar"} | Periodicidad: ${interval ? `cada ${interval} días` : "Sin definir"} | Próximo cambio: ${getJarsNextChange(jars) || "Sin programar"} | ${getJarsStatus(jars, dateKey)}`,
@@ -743,7 +745,7 @@ export function getShowCookingCleaningStatus(record: ShowCookingCleaningRecord, 
   return `Próxima limpieza programada: ${next} (en ${daysBetweenDateKeys(dateKey, next)} día(s))`;
 }
 
-function formatShowCookingReport(record: ShowCookingCleaningRecord, dateKey: string): string[] {
+export function formatShowCookingReport(record: ShowCookingCleaningRecord, dateKey: string): string[] {
   return [
     `- Debajo de fuegos y plancha del bufet del show cooking (cada ${SHOW_COOKING_CLEANING_DAYS} días) | Última limpieza: ${record.lastCleaning || "Sin registrar"} | Próxima programada: ${getShowCookingNextCleaning(record) || "Sin programar"} | ${getShowCookingCleaningStatus(record, dateKey)}`,
   ];
@@ -1236,7 +1238,7 @@ export function buildSanidadReport(records: SavedShiftRecord[], currentTemps: Re
   return lines.join("\n");
 }
 
-function formatFryerReport(
+export function formatFryerReport(
   fryers: FryerRecord[],
   limit: string,
   dateKey: string,

@@ -28,6 +28,10 @@ import {
   type SavedShiftRecord,
   type ShowCookingCleaningRecord,
 } from "./appcc-data";
+import {
+  normalizeDailyArchiveRecord,
+  type DailyArchiveRecord,
+} from "./daily-archive";
 import { normalizeOrdersDone } from "./kitchen-orders";
 import { normalizeSchedule, type KitchenSchedule } from "./kitchen-schedule";
 import {
@@ -274,6 +278,20 @@ export function normalizeHistoryList(raw: unknown): SavedShiftRecord[] {
       }
       if (item["periodicTasks"] !== undefined) {
         record.periodicTasks = normalizePeriodicTasks(item["periodicTasks"]);
+      }
+      if (item["temps"] && typeof item["temps"] === "object" && !Array.isArray(item["temps"])) {
+        const cleanTemps: Record<string, string> = {};
+        for (const [tk, tv] of Object.entries(item["temps"] as Record<string, unknown>)) {
+          if (typeof tv === "string" && tv.trim() !== "") cleanTemps[tk] = tv.trim();
+        }
+        if (Object.keys(cleanTemps).length > 0) record.temps = cleanTemps;
+      }
+      if (item["checks"] && typeof item["checks"] === "object" && !Array.isArray(item["checks"])) {
+        const cleanChecks: Record<string, boolean> = {};
+        for (const [ck, cv] of Object.entries(item["checks"] as Record<string, unknown>)) {
+          if (cv === true) cleanChecks[ck] = true;
+        }
+        if (Object.keys(cleanChecks).length > 0) record.checks = cleanChecks;
       }
       if (typeof item["cuenta"] === "string" && item["cuenta"].trim()) {
         record.cuenta = item["cuenta"].trim();
@@ -894,6 +912,38 @@ export async function adminResetMemberPassword(
     throw new Error(await readApiError(res, "No se pudo restablecer la contraseña."));
   }
   return (await res.json()) as { member: KitchenMember; temporaryPassword: string };
+}
+
+export async function fetchKitchenDailyRecords(
+  kitchenId: string,
+  range?: { from?: string | undefined; to?: string | undefined },
+): Promise<{ dailyRecords: DailyArchiveRecord[]; shiftRecords: SavedShiftRecord[] }> {
+  const params = new URLSearchParams();
+  if (range?.from) params.set("from", range.from);
+  if (range?.to) params.set("to", range.to);
+  const qs = params.toString();
+  const url = `/api/kitchen/${encodeURIComponent(kitchenId)}/daily-records${qs ? `?${qs}` : ""}`;
+  const res = await fetch(url, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "No se pudo cargar el histórico recopilado."));
+  }
+  const data = (await res.json()) as {
+    dailyRecords?: unknown[];
+    shiftRecords?: unknown[];
+  };
+  const dailyRecords = Array.isArray(data.dailyRecords)
+    ? data.dailyRecords
+        .map((entry) => normalizeDailyArchiveRecord(entry))
+        .filter((item): item is DailyArchiveRecord => Boolean(item))
+    : [];
+  const shiftRecords = Array.isArray(data.shiftRecords)
+    ? normalizeHistoryList(data.shiftRecords)
+    : [];
+  return { dailyRecords, shiftRecords };
 }
 
 export async function signOutCleanly(queryClient: QueryClient): Promise<void> {

@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarCheck2,
   Camera,
   CheckCircle2,
+  Download,
   FileText,
   FilterX,
   Search,
@@ -13,29 +15,56 @@ import { useEffect, useMemo, useState } from "react";
 import {
   SHIFT_LABELS,
   addDaysToDateKey,
+  type CameraSpec,
+  type ChecklistGroup,
+  type DailyDraft,
+  type KitchenConfig,
   type SavedShiftRecord,
   type ShiftId,
 } from "@/lib/appcc-data";
 import {
   computeEquipmentReincidence,
   createDefaultAuditFilter,
+  extractRecordDateKey,
   filterAuditHistory,
   summarizeAuditHistory,
   type AuditHistoryFilter,
 } from "@/lib/audit-history";
+import {
+  buildDailyArchiveSnapshot,
+  hasDailyArchiveActivity,
+  type DailyArchiveRecord,
+} from "@/lib/daily-archive";
+import { fetchKitchenDailyRecords } from "@/lib/kitchen-sync";
 
 interface AppccAuditHistoryViewProps {
+  kitchenId: string;
+  currentDraft: DailyDraft;
   history: SavedShiftRecord[];
   todayKey: string;
   isMainAdmin: boolean;
+  cameras?: ReadonlyArray<CameraSpec> | undefined;
+  groups?: ChecklistGroup[] | undefined;
+  kitchenConfig?: KitchenConfig | undefined;
   onBack: () => void;
-  onExportRange: (records: SavedShiftRecord[], rangeLabel: string, fileSuffix: string) => void;
+  onExportRange: (
+    records: SavedShiftRecord[],
+    rangeLabel: string,
+    fileSuffix: string,
+    dailyRecords?: DailyArchiveRecord[],
+    format?: "txt" | "csv",
+  ) => void;
 }
 
 export function AppccAuditHistoryView({
+  kitchenId,
+  currentDraft,
   history,
   todayKey,
   isMainAdmin,
+  cameras,
+  groups,
+  kitchenConfig: _kitchenConfig,
   onBack,
   onExportRange,
 }: AppccAuditHistoryViewProps) {
@@ -44,6 +73,9 @@ export function AppccAuditHistoryView({
   );
   const [reincidenceWindow, setReincidenceWindow] = useState<7 | 30>(30);
   const [previewPhoto, setPreviewPhoto] = useState<{ src: string; title: string } | null>(null);
+  const [remoteDailyRecords, setRemoteDailyRecords] = useState<DailyArchiveRecord[]>([]);
+  const [remoteShiftRecords, setRemoteShiftRecords] = useState<SavedShiftRecord[]>([]);
+  const [loadingRemote, setLoadingRemote] = useState(false);
 
   useEffect(() => {
     if (!previewPhoto || typeof window === "undefined") return;
@@ -56,19 +88,89 @@ export function AppccAuditHistoryView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [previewPhoto]);
 
+  useEffect(() => {
+    if (!kitchenId || import.meta.env.MODE === "test") return;
+    let cancelled = false;
+    setLoadingRemote(true);
+    void fetchKitchenDailyRecords(kitchenId, {
+      from: filter.fromDate || undefined,
+      to: filter.toDate || undefined,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setRemoteDailyRecords(res.dailyRecords);
+        setRemoteShiftRecords(res.shiftRecords);
+      })
+      .catch(() => {
+        // Keep local history + live snapshot on offline fallback
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRemote(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filter.fromDate, filter.toDate, kitchenId]);
+
+  const mergedHistory = useMemo(() => {
+    const map = new Map<string, SavedShiftRecord>();
+    for (const r of remoteShiftRecords) map.set(r.id, r);
+    for (const r of history) map.set(r.id, r);
+    return Array.from(map.values());
+  }, [history, remoteShiftRecords]);
+
+  const todaySnapshot = useMemo(
+    () => buildDailyArchiveSnapshot(currentDraft, { cameras, groups }),
+    [cameras, currentDraft, groups],
+  );
+
+  const mergedDailyRecords = useMemo(() => {
+    const byDate = new Map<string, DailyArchiveRecord>();
+    for (const item of remoteDailyRecords) {
+      byDate.set(item.dateKey, item);
+    }
+    if (todaySnapshot.dateKey && hasDailyArchiveActivity(todaySnapshot)) {
+      byDate.set(todaySnapshot.dateKey, todaySnapshot);
+    }
+    return Array.from(byDate.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [remoteDailyRecords, todaySnapshot]);
+
   const reincidenceList = useMemo(
-    () => computeEquipmentReincidence(history, todayKey, reincidenceWindow),
-    [history, todayKey, reincidenceWindow],
+    () => computeEquipmentReincidence(mergedHistory, todayKey, reincidenceWindow),
+    [mergedHistory, todayKey, reincidenceWindow],
   );
 
   const filteredRecords = useMemo(
-    () => filterAuditHistory(history, filter),
-    [history, filter],
+    () => filterAuditHistory(mergedHistory, filter),
+    [mergedHistory, filter],
+  );
+
+  const filteredDailyRecords = useMemo(() => {
+    const query = filter.cameraQuery.trim().toLowerCase();
+    return mergedDailyRecords.filter((day) => {
+      if (filter.fromDate && day.dateKey < filter.fromDate) return false;
+      if (filter.toDate && day.dateKey > filter.toDate) return false;
+      const hasIncident =
+        day.outOfRange.length > 0 ||
+        day.accion.trim().length > 0 ||
+        Boolean(day.fotoNombre || day.fotoPath);
+      if (filter.onlyIncidents && !hasIncident) return false;
+      if (query) {
+        const haystack = `${day.dateKey} ${day.outOfRange.join(" ")} ${day.accion} ${day.quien} ${day.camerasSnapshot.map((c) => c.name).join(" ")}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [filter.cameraQuery, filter.fromDate, filter.onlyIncidents, filter.toDate, mergedDailyRecords]);
+
+  const signedDatesInFilter = useMemo(
+    () => new Set(filteredRecords.map((r) => extractRecordDateKey(r)).filter(Boolean)),
+    [filteredRecords],
   );
 
   const summary = useMemo(() => summarizeAuditHistory(filteredRecords), [filteredRecords]);
 
-  const applyPreset = (preset: "hoy" | "7d" | "30d" | "todo") => {
+  const applyPreset = (preset: "hoy" | "7d" | "30d" | "mes" | "todo") => {
     if (preset === "todo") {
       setFilter((prev) => ({ ...prev, fromDate: "", toDate: "" }));
       return;
@@ -76,6 +178,10 @@ export function AppccAuditHistoryView({
     if (!todayKey) return;
     if (preset === "hoy") {
       setFilter((prev) => ({ ...prev, fromDate: todayKey, toDate: todayKey }));
+      return;
+    }
+    if (preset === "mes") {
+      setFilter((prev) => ({ ...prev, fromDate: `${todayKey.slice(0, 7)}-01`, toDate: todayKey }));
       return;
     }
     const days = preset === "7d" ? 6 : 29;
@@ -234,6 +340,7 @@ export function AppccAuditHistoryView({
               [
                 { id: "hoy", label: "Hoy" },
                 { id: "7d", label: "7 días" },
+                { id: "mes", label: "Este mes" },
                 { id: "30d", label: "30 días" },
                 { id: "todo", label: "Todo" },
               ] as const
@@ -310,37 +417,124 @@ export function AppccAuditHistoryView({
           </label>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 rounded-xl bg-muted/40 p-2 text-center text-xs">
+        <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-muted/40 p-2 text-center text-xs">
+          <div>
+            <span className="block font-mono text-sm font-extrabold text-foreground">
+              {filteredDailyRecords.length}
+            </span>
+            <span className="text-[10px] text-muted-foreground">Días</span>
+          </div>
           <div>
             <span className="block font-mono text-sm font-extrabold text-foreground">
               {summary.totalShifts}
             </span>
-            <span className="text-[11px] text-muted-foreground">Turnos</span>
+            <span className="text-[10px] text-muted-foreground">Firmas</span>
           </div>
           <div>
             <span className="block font-mono text-sm font-extrabold text-destructive">
               {summary.shiftsWithIncidents}
             </span>
-            <span className="text-[11px] text-muted-foreground">Con incidencias</span>
+            <span className="text-[10px] text-muted-foreground">Incidencias</span>
           </div>
           <div>
             <span className="block font-mono text-sm font-extrabold text-primary">
               {summary.shiftsWithPhoto}
             </span>
-            <span className="text-[11px] text-muted-foreground">Con foto</span>
+            <span className="text-[10px] text-muted-foreground">Con foto</span>
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={filteredRecords.length === 0}
-          onClick={() => onExportRange(filteredRecords, buildRangeLabel(), buildFileSuffix())}
-          className="appcc-btn-report flex items-center justify-center gap-2 disabled:opacity-50"
-        >
-          <FileText className="size-4 shrink-0" />
-          DESCARGAR INFORME SANIDAD DE ESTE RANGO (.TXT)
-        </button>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={filteredRecords.length === 0 && filteredDailyRecords.length === 0}
+            onClick={() =>
+              onExportRange(
+                filteredRecords,
+                buildRangeLabel(),
+                buildFileSuffix(),
+                filteredDailyRecords,
+                "txt",
+              )
+            }
+            className="appcc-btn-report flex items-center justify-center gap-2 disabled:opacity-50"
+          >
+            <FileText className="size-4 shrink-0" />
+            INFORME SANIDAD (.TXT)
+          </button>
+
+          <button
+            type="button"
+            disabled={filteredRecords.length === 0 && filteredDailyRecords.length === 0}
+            onClick={() =>
+              onExportRange(
+                filteredRecords,
+                buildRangeLabel(),
+                buildFileSuffix(),
+                filteredDailyRecords,
+                "csv",
+              )
+            }
+            className="inline-flex items-center justify-center gap-2 rounded-2xl border border-primary/40 bg-primary/10 px-4 py-3 text-xs font-extrabold text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
+          >
+            <Download className="size-4 shrink-0" />
+            DATOS EXCEL / TABLA (.CSV)
+          </button>
+        </div>
+
+        {loadingRemote && (
+          <p className="text-center text-[11px] font-medium text-muted-foreground">
+            Sincronizando archivo diario desde PostgreSQL…
+          </p>
+        )}
       </section>
+
+      {filteredDailyRecords.length > 0 && (
+        <section className="appcc-card space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="appcc-section-title m-0 flex items-center gap-1.5">
+              <CalendarCheck2 className="size-4 shrink-0 text-primary" />
+              ARCHIVO DIARIO AUTOMÁTICO ({filteredDailyRecords.length})
+            </h2>
+            <span className="text-[11px] text-muted-foreground">Lecturas °C + tareas</span>
+          </div>
+          <div className="divide-y divide-border rounded-xl border border-border/80 bg-card px-3">
+            {filteredDailyRecords.slice(0, 31).map((day) => {
+              const measuredTemps = day.camerasSnapshot.filter(
+                (cam) => (day.temps[cam.id]?.trim() ?? "") !== "",
+              ).length;
+              const isSigned = signedDatesInFilter.has(day.dateKey);
+              return (
+                <div
+                  key={day.dateKey}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-extrabold text-foreground">{day.dateKey}</span>
+                    <span className="ml-2 text-[11px] text-muted-foreground">
+                      {measuredTemps}/{day.camerasSnapshot.length} cámaras · {day.progress.percent}%
+                    </span>
+                    {day.outOfRange.length > 0 && (
+                      <span className="ml-2 text-[11px] font-bold text-destructive">
+                        ({day.outOfRange.length} fuera rango)
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                      isSigned
+                        ? "bg-status-ok-bg text-status-ok"
+                        : "bg-secondary text-secondary-foreground"
+                    }`}
+                  >
+                    {isSigned ? "Firmado ✓" : "Archivo automático"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <section className="space-y-2.5">
         {filteredRecords.length === 0 ? (

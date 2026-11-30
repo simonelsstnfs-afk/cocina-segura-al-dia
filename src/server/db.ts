@@ -169,6 +169,21 @@ async function applySchema(sql: DbSql): Promise<void> {
     CREATE INDEX IF NOT EXISTS shift_records_kitchen_date_idx
       ON public.shift_records (kitchen_id, date_key DESC, signed_at DESC);
 
+    CREATE TABLE IF NOT EXISTS public.daily_records (
+      kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      date_key date NOT NULL,
+      has_activity boolean NOT NULL DEFAULT false,
+      progress_percent integer NOT NULL DEFAULT 0,
+      out_of_range jsonb NOT NULL DEFAULT '[]'::jsonb,
+      payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+      updated_by uuid REFERENCES public.app_users(id) ON DELETE SET NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (kitchen_id, date_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS daily_records_kitchen_date_idx
+      ON public.daily_records (kitchen_id, date_key DESC);
+
     CREATE TABLE IF NOT EXISTS public.kitchen_access_logs (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
@@ -235,6 +250,16 @@ async function applySchema(sql: DbSql): Promise<void> {
       AND left(btrim(out_of_range #>> '{}'), 1) = '[';
 
     UPDATE public.shift_records
+    SET payload = (payload #>> '{}')::jsonb
+    WHERE jsonb_typeof(payload) = 'string'
+      AND left(btrim(payload #>> '{}'), 1) = '{';
+
+    UPDATE public.daily_records
+    SET out_of_range = (out_of_range #>> '{}')::jsonb
+    WHERE jsonb_typeof(out_of_range) = 'string'
+      AND left(btrim(out_of_range #>> '{}'), 1) = '[';
+
+    UPDATE public.daily_records
     SET payload = (payload #>> '{}')::jsonb
     WHERE jsonb_typeof(payload) = 'string'
       AND left(btrim(payload #>> '{}'), 1) = '{';

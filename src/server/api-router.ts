@@ -1,4 +1,11 @@
 import { type DailyDraft, type SavedShiftRecord } from "@/lib/appcc-data";
+import {
+  buildDailyArchiveSnapshot,
+  hasDailyArchiveActivity,
+  normalizeDailyArchiveRecord,
+  type DailyArchiveRecord,
+} from "@/lib/daily-archive";
+import { isValidDateKey } from "@/lib/date-keys";
 import { normalizeDraftForDay, normalizeHistoryList } from "@/lib/kitchen-sync";
 import { normalizeSchedule } from "@/lib/kitchen-schedule";
 import { extractRecordDateKey } from "@/lib/audit-history";
@@ -128,6 +135,78 @@ async function upsertShiftRecords(
         ${toJsonbParam(sql, record)}
       )
       ON CONFLICT (id) DO NOTHING
+    `;
+  }
+}
+
+async function upsertDailyRecord(
+  q: DbSql,
+  rootSql: DbSql,
+  kitchenId: string,
+  draft: DailyDraft,
+  updatedBy: string | null,
+  onlyIfMissing = false,
+): Promise<void> {
+  if (!isValidDateKey(draft.dateKey)) return;
+  const snapshot = buildDailyArchiveSnapshot(draft, {
+    updatedBy: updatedBy ?? undefined,
+    updatedAt: new Date().toISOString(),
+  });
+  const activity = hasDailyArchiveActivity(snapshot);
+
+  if (onlyIfMissing) {
+    if (!activity) return;
+    await q`
+      INSERT INTO public.daily_records (
+        kitchen_id, date_key, has_activity, progress_percent, out_of_range, payload, updated_by, updated_at
+      ) VALUES (
+        ${kitchenId},
+        ${draft.dateKey}::date,
+        ${activity},
+        ${snapshot.progress.percent},
+        ${toJsonbParam(rootSql, snapshot.outOfRange)},
+        ${toJsonbParam(rootSql, snapshot)},
+        ${updatedBy},
+        now()
+      )
+      ON CONFLICT (kitchen_id, date_key) DO NOTHING
+    `;
+    return;
+  }
+
+  if (activity) {
+    await q`
+      INSERT INTO public.daily_records (
+        kitchen_id, date_key, has_activity, progress_percent, out_of_range, payload, updated_by, updated_at
+      ) VALUES (
+        ${kitchenId},
+        ${draft.dateKey}::date,
+        true,
+        ${snapshot.progress.percent},
+        ${toJsonbParam(rootSql, snapshot.outOfRange)},
+        ${toJsonbParam(rootSql, snapshot)},
+        ${updatedBy},
+        now()
+      )
+      ON CONFLICT (kitchen_id, date_key) DO UPDATE SET
+        has_activity = true,
+        progress_percent = EXCLUDED.progress_percent,
+        out_of_range = EXCLUDED.out_of_range,
+        payload = EXCLUDED.payload,
+        updated_by = EXCLUDED.updated_by,
+        updated_at = now()
+    `;
+  } else {
+    await q`
+      UPDATE public.daily_records
+      SET has_activity = false,
+          progress_percent = ${snapshot.progress.percent},
+          out_of_range = ${toJsonbParam(rootSql, snapshot.outOfRange)},
+          payload = ${toJsonbParam(rootSql, snapshot)},
+          updated_by = ${updatedBy},
+          updated_at = now()
+      WHERE kitchen_id = ${kitchenId}
+        AND date_key = ${draft.dateKey}::date
     `;
   }
 }
@@ -598,19 +677,72 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         `;
         const row = rows[0];
         if (!row) return jsonResponse({ state: null });
+        const rawDraft = unwrapJsonValue(row.draft);
+        if (rawDraft && typeof rawDraft === "object" && !Array.isArray(rawDraft)) {
+          const rawDateKey =
+            typeof (rawDraft as Record<string, unknown>)["dateKey"] === "string"
+              ? String((rawDraft as Record<string, unknown>)["dateKey"]).trim()
+              : "";
+          if (isValidDateKey(rawDateKey) && rawDateKey < activeDay) {
+            try {
+              const previousDayDraft = normalizeDraftForDay(rawDraft, rawDateKey);
+              await upsertDailyRecord(sql, sql, kitchenId, previousDayDraft, row.updated_by, true);
+            } catch (err) {
+              console.warn("[archive] Error archivando día previo en GET /state:", err);
+            }
+          }
+        }
         const updatedAtIso =
           row.updated_at instanceof Date
             ? row.updated_at.toISOString()
             : new Date(row.updated_at).toISOString();
         return jsonResponse({
           state: {
-            draft: normalizeDraftForDay(unwrapJsonValue(row.draft), activeDay),
+            draft: normalizeDraftForDay(rawDraft, activeDay),
             history: normalizeHistoryList(unwrapJsonValue(row.history)),
             schedule: normalizeSchedule(unwrapJsonValue(row.schedule)),
             updatedBy: row.updated_by,
             updatedAt: updatedAtIso,
           },
         });
+      }
+
+      if (subPath === "daily-records" && method === "GET") {
+        const rawFrom = url.searchParams.get("from")?.trim() ?? "";
+        const rawTo = url.searchParams.get("to")?.trim() ?? "";
+        const fromDate = rawFrom && isValidDateKey(rawFrom) ? rawFrom : null;
+        const toDate = rawTo && isValidDateKey(rawTo) ? rawTo : null;
+
+        const dailyRows = await sql<Array<{ payload: unknown }>>`
+          SELECT payload
+          FROM public.daily_records
+          WHERE kitchen_id = ${kitchenId}
+            AND has_activity = true
+            AND (${fromDate}::date IS NULL OR date_key >= ${fromDate}::date)
+            AND (${toDate}::date IS NULL OR date_key <= ${toDate}::date)
+          ORDER BY date_key DESC
+          LIMIT 400
+        `;
+
+        const shiftRows = await sql<Array<{ payload: unknown }>>`
+          SELECT payload
+          FROM public.shift_records
+          WHERE kitchen_id = ${kitchenId}
+            AND (${fromDate}::date IS NULL OR date_key >= ${fromDate}::date)
+            AND (${toDate}::date IS NULL OR date_key <= ${toDate}::date)
+          ORDER BY date_key DESC, signed_at DESC
+          LIMIT 1200
+        `;
+
+        const dailyRecords: DailyArchiveRecord[] = dailyRows
+          .map((r) => normalizeDailyArchiveRecord(unwrapJsonValue(r.payload)))
+          .filter((item): item is DailyArchiveRecord => Boolean(item));
+
+        const shiftRecords: SavedShiftRecord[] = normalizeHistoryList(
+          shiftRows.map((r) => unwrapJsonValue(r.payload)),
+        );
+
+        return jsonResponse({ dailyRecords, shiftRecords });
       }
 
       if (subPath === "state" && method === "PUT") {
@@ -657,7 +789,25 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             }
           }
 
-          const existingDraft = normalizeDraftForDay(unwrapJsonValue(existing.draft), activeDay);
+          const rawExistingDraft = unwrapJsonValue(existing.draft);
+          if (rawExistingDraft && typeof rawExistingDraft === "object" && !Array.isArray(rawExistingDraft)) {
+            const prevDateKey =
+              typeof (rawExistingDraft as Record<string, unknown>)["dateKey"] === "string"
+                ? String((rawExistingDraft as Record<string, unknown>)["dateKey"]).trim()
+                : "";
+            if (isValidDateKey(prevDateKey) && prevDateKey !== activeDay) {
+              await upsertDailyRecord(
+                q,
+                sql,
+                kitchenId,
+                normalizeDraftForDay(rawExistingDraft, prevDateKey),
+                currentUser.id,
+                false,
+              );
+            }
+          }
+
+          const existingDraft = normalizeDraftForDay(rawExistingDraft, activeDay);
           const existingHistory = normalizeHistoryList(unwrapJsonValue(existing.history));
           const existingSchedule = normalizeSchedule(unwrapJsonValue(existing.schedule));
 
@@ -708,6 +858,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           if (newlyAddedRecords.length > 0) {
             await upsertShiftRecords(q, kitchenId, newlyAddedRecords);
           }
+          await upsertDailyRecord(q, sql, kitchenId, nextDraft, currentUser.id, false);
 
           const nextIso = updatedRows[0]?.updated_at
             ? new Date(updatedRows[0].updated_at).toISOString()

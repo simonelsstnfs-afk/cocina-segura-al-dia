@@ -4,7 +4,7 @@
 Standalone Node/Nitro server layer (`importProtection`-guarded against client bundling) powering authentication, PostgreSQL 16 persistence, SSE real-time sync, authenticated disk photo storage, admin user/password management, and schedule-aware VAPID Web Push in `Atlantic/Canary`.
 
 ## Interface
-- **`db.ts`**: `getSql`, `isDatabaseConfigured`, `ensureSchema`, `toJsonbParam`, `unwrapJsonValue` (idempotently creates `app_users`, `app_sessions`, `kitchens`, `kitchen_members`, `kitchen_join_attempts`, `kitchen_state`, `shift_records`, `kitchen_access_logs`, `push_subscriptions`, `push_delivery_log`, and recovers any JSONB string scalars via `jsonb_typeof(...) = 'string'`).
+- **`db.ts`**: `getSql`, `isDatabaseConfigured`, `ensureSchema`, `toJsonbParam`, `unwrapJsonValue` (idempotently creates `app_users`, `app_sessions`, `kitchens`, `kitchen_members`, `kitchen_join_attempts`, `kitchen_state`, `shift_records`, `daily_records`, `kitchen_access_logs`, `push_subscriptions`, `push_delivery_log`, and recovers any JSONB string scalars via `jsonb_typeof(...) = 'string'`).
 - **`auth.ts`**: `hashPassword`, `verifyPassword` (`scrypt` + `timingSafeEqual`), `generateTemporaryPassword`, `createUserSession`, `deleteUserSession`, `revokeAllUserSessions`, `requireAuthUser`, `buildSessionCookie`, `buildClearSessionCookie`, `checkLoginRateLimit`, `recordLoginAttempt`.
 - **`timezone.ts`**: `getCanaryNow` returning `{ dateKey, hours, minutes, totalMinutes }` formatted in `Atlantic/Canary`.
 - **`uploads.ts`**: `getUploadsDir`, `validateUploadPathSegments`, `parseDataUrlImage`, `saveIncidentImage`, `readIncidentImage` storing JPEG/PNG/WebP evidence under `<UPLOADS_DIR>/<kitchenId>/<YYYY-MM>/<uuid>.<ext>`.
