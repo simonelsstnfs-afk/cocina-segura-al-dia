@@ -30,6 +30,9 @@ import {
   createDefaultKitchenConfig,
   formatOilChangeDaysLabel,
   getActiveQualityChecks,
+  getActiveServiceSchedule,
+  getEffectiveBlockSchedule,
+  getEnabledBlockIds,
   getQualityServiceForBlock,
   getTaskScheduledTime,
   normalizeHotelOps,
@@ -39,6 +42,7 @@ import {
   type KitchenConfig,
   type QualityCheckConfigItem,
   type QualityServiceConfig,
+  type ServiceScheduleId,
 } from "./kitchen-config";
 import type { ManualReminder } from "./reminders-engine";
 import {
@@ -52,12 +56,15 @@ export {
   createDefaultKitchenConfig,
   formatOilChangeDaysLabel,
   getActiveQualityChecks,
-  getQualityServiceForBlock,
+  getActiveServiceSchedule,
+  getEffectiveBlockSchedule,
+  getEnabledBlockIds,
   getTaskScheduledTime,
   normalizeHotelOps,
   normalizeKitchenConfig,
   type CustomChecklistGroupDefinition,
   type HotelOperationsConfig,
+  type ServiceScheduleId,
   type KitchenConfig,
   type QualityCheckConfigItem,
   type QualityServiceConfig,
@@ -243,23 +250,126 @@ export function calculateBuffetOpeningProgress(
   return { completed, total: buffetItems.length + staffItems.length };
 }
 
+export interface ResolvedBuffetOpeningItem {
+  id: (typeof BUFFET_OPENING_ITEMS)[number]["id"];
+  serviceId: Extract<ServiceScheduleId, "almuerzo" | "cena" | "poolBar">;
+  title: string;
+  checkLabel: string;
+  hours: { verano: string; invierno: string };
+  activeHours: string;
+  hasSeasonalDiff: boolean;
+}
+
+export interface ResolvedStaffDiningItem {
+  id: (typeof STAFF_DINING_OPENING_ITEMS)[number]["id"];
+  serviceId: Extract<ServiceScheduleId, "staffBreakfast" | "staffLunch" | "staffDinner">;
+  title: string;
+  checkLabel: string;
+  hours: string;
+}
+
+/** Resolves buffet & pool-bar opening cards dynamically from `kitchenConfig.serviceSchedules`. */
+export function resolveBuffetOpeningItems(
+  config?: KitchenConfig,
+  season: BuffetSeason = "verano",
+): ResolvedBuffetOpeningItem[] {
+  const effective = config ?? createDefaultKitchenConfig();
+  const lunchLabel = effective.hotelOps.qualityServices.tarde.label.trim() || "bufet almuerzo";
+  const dinnerLabel = effective.hotelOps.qualityServices.noche.label.trim() || "bufet cena";
+  const lunchSched = getActiveServiceSchedule("almuerzo", effective, season);
+  const dinnerSched = getActiveServiceSchedule("cena", effective, season);
+  const poolSched = getActiveServiceSchedule("poolBar", effective, season);
+
+  return [
+    {
+      id: "lunchOk",
+      serviceId: "almuerzo",
+      title: `Apertura ${lunchLabel.charAt(0).toLowerCase()}${lunchLabel.slice(1)}`,
+      checkLabel: "Comida y presentación OK",
+      hours: { verano: lunchSched.veranoRange, invierno: lunchSched.inviernoRange },
+      activeHours: lunchSched.activeRange,
+      hasSeasonalDiff: lunchSched.hasSeasonalDiff,
+    },
+    {
+      id: "dinnerOk",
+      serviceId: "cena",
+      title: `Apertura ${dinnerLabel.charAt(0).toLowerCase()}${dinnerLabel.slice(1)}`,
+      checkLabel: "Comida y presentación OK",
+      hours: { verano: dinnerSched.veranoRange, invierno: dinnerSched.inviernoRange },
+      activeHours: dinnerSched.activeRange,
+      hasSeasonalDiff: dinnerSched.hasSeasonalDiff,
+    },
+    {
+      id: "poolBarOk",
+      serviceId: "poolBar",
+      title: "Apertura y control Bar Piscina",
+      checkLabel: "Comida y presentación OK",
+      hours: { verano: poolSched.veranoRange, invierno: poolSched.inviernoRange },
+      activeHours: poolSched.activeRange,
+      hasSeasonalDiff: poolSched.hasSeasonalDiff,
+    },
+  ];
+}
+
+/** Resolves staff dining room service schedules dynamically from `kitchenConfig.serviceSchedules`. */
+export function resolveStaffDiningItems(
+  config?: KitchenConfig,
+  season: BuffetSeason = "verano",
+): ResolvedStaffDiningItem[] {
+  const effective = config ?? createDefaultKitchenConfig();
+  return [
+    {
+      id: "staffBreakfastOk",
+      serviceId: "staffBreakfast",
+      title: "Desayuno comedor de personal",
+      checkLabel: "Apertura y chequeo OK",
+      hours: getActiveServiceSchedule("staffBreakfast", effective, season).activeRange,
+    },
+    {
+      id: "staffLunchOk",
+      serviceId: "staffLunch",
+      title: "Almuerzo comedor de personal",
+      checkLabel: "Apertura y chequeo OK",
+      hours: getActiveServiceSchedule("staffLunch", effective, season).activeRange,
+    },
+    {
+      id: "staffDinnerOk",
+      serviceId: "staffDinner",
+      title: "Cena comedor de personal",
+      checkLabel: "Apertura y chequeo OK",
+      hours: getActiveServiceSchedule("staffDinner", effective, season).activeRange,
+    },
+  ];
+}
+
 function formatBuffetOpeningReport(record: BuffetOpeningRecord, config?: KitchenConfig): string[] {
   const hotelOps = config?.hotelOps;
+  const seasonalEnabled = config?.seasonalEnabled !== false;
+  const resolvedBuffet = resolveBuffetOpeningItems(config, record.season);
+  const resolvedStaff = resolveStaffDiningItems(config, record.season);
+
   const buffetItems = hotelOps
-    ? BUFFET_OPENING_ITEMS.filter((item) => {
+    ? resolvedBuffet.filter((item) => {
         if (item.id === "poolBarOk") return hotelOps.showPoolBar;
         if (item.id === "lunchOk") return hotelOps.qualityServices.tarde.enabled;
         return hotelOps.qualityServices.noche.enabled;
       })
-    : BUFFET_OPENING_ITEMS;
+    : resolvedBuffet;
+
+  const headerTitle =
+    !hotelOps || hotelOps.showPoolBar
+      ? "APERTURA DE BUFETS Y BAR PISCINA"
+      : "APERTURA DE BUFETS";
+  const headerLine = seasonalEnabled
+    ? `${headerTitle} (Temporada: ${BUFFET_SEASON_LABELS[record.season]}):`
+    : `${headerTitle}:`;
 
   const lines: string[] = [
-    `APERTURA DE BUFETS Y BAR PISCINA (Temporada: ${BUFFET_SEASON_LABELS[record.season]}):`,
+    headerLine,
     ...buffetItems.map((item) => {
-      const schedule =
-        item.hours.verano === item.hours.invierno
-          ? item.hours.verano
-          : `${BUFFET_SEASON_LABELS[record.season]} ${item.hours[record.season]} | Verano ${item.hours.verano} / Invierno ${item.hours.invierno}`;
+      const schedule = !item.hasSeasonalDiff
+        ? item.activeHours
+        : `${BUFFET_SEASON_LABELS[record.season]} ${item.hours[record.season]} | Verano ${item.hours.verano} / Invierno ${item.hours.invierno}`;
       return `- ${item.title} (${schedule}) — ${item.checkLabel}: ${record[item.id] ? "OK" : "Pendiente"}`;
     }),
   ];
@@ -267,7 +377,7 @@ function formatBuffetOpeningReport(record: BuffetOpeningRecord, config?: Kitchen
   if (!hotelOps || hotelOps.showStaffDining) {
     lines.push(
       "APERTURA Y CHEQUEO COMEDOR DE PERSONAL:",
-      ...STAFF_DINING_OPENING_ITEMS.map(
+      ...resolvedStaff.map(
         (item) => `- ${item.title} (${item.hours}) — ${item.checkLabel}: ${record[item.id] ? "OK" : "Pendiente"}`,
       ),
     );

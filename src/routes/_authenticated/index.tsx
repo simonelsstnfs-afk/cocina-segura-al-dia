@@ -761,6 +761,7 @@ function SharedAppccHome() {
               kitchenConfig={kitchenConfig}
               supplierOrderRules={supplierOrderRules}
               todayKey={todayKey}
+              nowMinutes={nowMinutes}
               fechaTexto={fechaTexto}
               userIdentity={userIdentity}
               schedule={schedule}
@@ -885,6 +886,12 @@ function SharedAppccHome() {
               config={kitchenConfig}
               season={draft.buffetOpening.season}
               onChange={handleKitchenConfigChange}
+              onSeasonChange={(season) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  buffetOpening: { ...prev.buffetOpening, season },
+                }))
+              }
               onBack={() =>
                 handleSelectNav(previousNav === "settings" ? "timeline" : previousNav)
               }

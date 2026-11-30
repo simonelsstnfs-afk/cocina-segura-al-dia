@@ -20,9 +20,9 @@ import {
 import {
   ANCHOR_LABELS,
   TIMELINE_BLOCK_IDS,
-  TIMELINE_BLOCK_LABELS,
   cadenceToPeriodicGroupId,
   formatMinutesAsHHMM,
+  getEffectiveBlockSchedule,
   getTaskScheduledTime,
   resolveAlertRuleTriggerMinutes,
   type ConfigGroupShift,
@@ -673,6 +673,7 @@ export function TasksAndBlocksTab({
                 <div className="flex flex-wrap gap-1">
                   {TIMELINE_BLOCK_IDS.map((bId) => {
                     const active = newBlockIds.includes(bId);
+                    const eff = getEffectiveBlockSchedule(bId, config);
                     return (
                       <button
                         key={bId}
@@ -686,10 +687,11 @@ export function TasksAndBlocksTab({
                           active
                             ? "border-primary bg-primary/15 text-primary"
                             : "border-border bg-card text-muted-foreground"
-                        }`}
+                        } ${!eff.enabled ? "opacity-60" : ""}`}
                       >
                         {active ? "✓ " : ""}
-                        {TIMELINE_BLOCK_LABELS[bId].split(" ")[0]}
+                        {eff.label}
+                        {!eff.enabled ? " (oculta)" : ""}
                       </button>
                     );
                   })}
@@ -750,7 +752,7 @@ export function TasksAndBlocksTab({
                       {group.items.length} {group.items.length === 1 ? "tarea" : "tareas"}
                       {!periodic && effectiveBlockIds.length > 0
                         ? ` · En Mi Turno: ${effectiveBlockIds
-                            .map((id) => TIMELINE_BLOCK_LABELS[id].split(" ")[0])
+                            .map((id) => getEffectiveBlockSchedule(id, config).label)
                             .join(", ")}`
                         : !periodic
                           ? " · Solo en Zonas"
@@ -863,6 +865,7 @@ export function TasksAndBlocksTab({
                       <div className="flex flex-wrap gap-1">
                         {TIMELINE_BLOCK_IDS.map((bId) => {
                           const checked = effectiveBlockIds.includes(bId);
+                          const eff = getEffectiveBlockSchedule(bId, config);
                           return (
                             <button
                               key={bId}
@@ -873,10 +876,11 @@ export function TasksAndBlocksTab({
                                 checked
                                   ? "border-primary bg-primary/15 text-primary"
                                   : "border-border bg-card text-muted-foreground"
-                              }`}
+                              } ${!eff.enabled ? "opacity-60" : ""}`}
                             >
                               {checked ? "✓ " : ""}
-                              {TIMELINE_BLOCK_LABELS[bId].split(" ")[0]}
+                              {eff.label}
+                              {!eff.enabled ? " (oculta)" : ""}
                             </button>
                           );
                         })}

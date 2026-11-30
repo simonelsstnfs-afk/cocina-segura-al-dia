@@ -1,15 +1,19 @@
 import {
-  BUFFET_OPENING_ITEMS,
   CAMARAS,
   CHECKLIST_GROUPS,
   addDaysToDateKey,
   checkItemKey,
+  evaluateTemperature,
+  getActiveQualityChecks,
   getDueOrUpcomingPeriodicTasks,
   getFryerStatus,
+  getGroupItemKey,
   getJarsStatus,
   getOutOfRangeCameras,
   getQualityOutOfRange,
+  getQualityTemperatureSpecs,
   getShowCookingCleaningStatus,
+  isQualityCheckDone,
   parseDateKey,
   parsePolarPercentage,
   type CameraSpec,
@@ -20,8 +24,10 @@ import {
 } from "./appcc-data";
 import {
   ALERT_TARGET_LABELS,
+  DEFAULT_ALERT_SETTINGS,
   DEFAULT_SERVICE_TIMES,
   formatMinutesAsHHMM,
+  getActiveServiceSchedule,
   isMinutesInsideWindow,
   normalizeKitchenConfig,
   parseHHMMToMinutes,
@@ -325,91 +331,152 @@ export function buildAutomaticReminders(params: {
     });
   }
 
-  // 3. Breakfast machines (configurable deadline, default 11:30 = 690 min)
-  const coffeeDone = Boolean(draft.checks[checkItemKey("checkDesayunoMaquinas", 0)]);
-  const juiceDone = Boolean(draft.checks[checkItemKey("checkDesayunoMaquinas", 1)]);
+  // 3. Breakfast machines (respects alertSettings, hiddenTaskKeys, and bounded window)
+  const alertSettings = effectiveConfig?.alertSettings ?? DEFAULT_ALERT_SETTINGS;
+  const coffeeVisible = !effectiveConfig?.hiddenTaskKeys.includes("checkDesayunoMaquinas:0");
+  const juiceVisible = !effectiveConfig?.hiddenTaskKeys.includes("checkDesayunoMaquinas:1");
+  const coffeeMissing = coffeeVisible && !Boolean(draft.checks[checkItemKey("checkDesayunoMaquinas", 0)]);
+  const juiceMissing = juiceVisible && !Boolean(draft.checks[checkItemKey("checkDesayunoMaquinas", 1)]);
   const machinesDeadlineMin = parseHHMMToMinutes(serviceTimes.breakfastMachinesDeadline) ?? 690;
-  if ((!coffeeDone || !juiceDone) && nowMinutes >= machinesDeadlineMin - 150) {
+  const machinesWindowStart = machinesDeadlineMin - alertSettings.breakfastMachinesLeadMinutes;
+  const machinesWindowDuration = alertSettings.breakfastMachinesLeadMinutes + 90;
+  if (
+    alertSettings.breakfastMachinesEnabled &&
+    (coffeeMissing || juiceMissing) &&
+    isMinutesInsideWindow(nowMinutes, machinesWindowStart, machinesWindowDuration)
+  ) {
     const missing = [
-      !coffeeDone ? "Máquina de café" : "",
-      !juiceDone ? "Máquina de zumo" : "",
+      coffeeMissing ? "Máquina de café" : "",
+      juiceMissing ? "Máquina de zumo" : "",
     ]
       .filter(Boolean)
       .join(" y ");
-    const priority: ReminderPriority =
-      nowMinutes >= machinesDeadlineMin - 30
-        ? "critical"
-        : nowMinutes >= machinesDeadlineMin - 90
-          ? "warning"
-          : "info";
+    const isCritical = isMinutesInsideWindow(nowMinutes, machinesDeadlineMin - 30, 120);
+    const priority: ReminderPriority = isCritical ? "critical" : "warning";
     reminders.push({
       id: "auto-breakfast-machines",
       priority,
       title: `${missing} antes de las ${serviceTimes.breakfastMachinesDeadline}`,
       detail: "Limpieza y revisión de mañana pendiente.",
-      badge:
-        nowMinutes >= machinesDeadlineMin - 30
-          ? `Límite ${serviceTimes.breakfastMachinesDeadline}`
-          : "Mañana",
+      badge: isCritical ? `Límite ${serviceTimes.breakfastMachinesDeadline}` : "Mañana",
       actionLabel: "Ir a Mañana",
       actionTarget: "manana",
     });
   }
 
-  // 4. Seasonal buffet & pool-bar opening checks (configurable hours + hotelOps toggles)
+  // 4. Service pre-opening checks (unified serviceSchedules + seasonalEnabled + alertSettings)
   const hotelOps = effectiveConfig?.hotelOps;
   const season = draft.buffetOpening.season;
-  const poolBarOpenMin = parseHHMMToMinutes(serviceTimes.poolBarOpen) ?? 630;
-  const lunchOpenMin = parseHHMMToMinutes(serviceTimes.lunchOpen) ?? 780;
-  const dinnerOpenMin =
-    season === "verano"
-      ? (parseHHMMToMinutes(serviceTimes.dinnerVeranoOpen) ?? 1140)
-      : (parseHHMMToMinutes(serviceTimes.dinnerInviernoOpen) ?? 1110);
-  const openingWindows: Array<{
-    id: (typeof BUFFET_OPENING_ITEMS)[number]["id"];
-    title: string;
-    openMin: number;
-    windowStart: number;
-    windowEnd: number;
-    enabled: boolean;
-  }> = [
-    {
-      id: "poolBarOk",
-      title: "Apertura Bar Piscina",
-      openMin: poolBarOpenMin,
-      windowStart: poolBarOpenMin - 45,
-      windowEnd: poolBarOpenMin + 60,
-      enabled: !hotelOps || (hotelOps.showPoolBar && hotelOps.qualityServices.manana.enabled && hotelOps.qualityServices.manana.includeBuffetOpening),
-    },
-    {
-      id: "lunchOk",
-      title: `Apertura ${hotelOps?.qualityServices.tarde.label.toLowerCase() ?? "bufet almuerzo"}`,
-      openMin: lunchOpenMin,
-      windowStart: lunchOpenMin - 45,
-      windowEnd: lunchOpenMin + 90,
-      enabled: !hotelOps || (hotelOps.qualityServices.tarde.enabled && hotelOps.qualityServices.tarde.includeBuffetOpening),
-    },
-    {
-      id: "dinnerOk",
-      title: `Apertura ${hotelOps?.qualityServices.noche.label.toLowerCase() ?? "bufet cena"} (${season})`,
-      openMin: dinnerOpenMin,
-      windowStart: dinnerOpenMin - 45,
-      windowEnd: dinnerOpenMin + 90,
-      enabled: !hotelOps || (hotelOps.qualityServices.noche.enabled && hotelOps.qualityServices.noche.includeBuffetOpening),
-    },
-  ];
-  for (const w of openingWindows) {
-    if (w.enabled && !draft.buffetOpening[w.id] && nowMinutes >= w.windowStart && nowMinutes <= w.windowEnd) {
-      const isLate = nowMinutes >= w.openMin;
-      reminders.push({
-        id: `auto-buffet-${w.id}`,
-        priority: isLate ? "critical" : "warning",
-        title: w.title,
-        detail: "Comida y presentación pendientes de confirmar en Calidad.",
-        badge: isLate ? "En hora" : "Próxima",
-        actionLabel: "Ir a Calidad",
-        actionTarget: "calidad",
-      });
+  const seasonalEnabled = effectiveConfig?.seasonalEnabled !== false;
+  const preLead = alertSettings.servicePreOpeningLeadMinutes;
+
+  const isMorningQualityComplete = (() => {
+    const svc = hotelOps?.qualityServices.manana;
+    if (svc && !svc.enabled) return true;
+    const checksOk = getActiveQualityChecks(effectiveConfig).every((c) =>
+      isQualityCheckDone(draft.quality.manana, c.id),
+    );
+    if (!checksOk) return false;
+    const tempSpecs = getQualityTemperatureSpecs(effectiveCameras).filter(({ field }) =>
+      field === "coldTemp" ? (svc?.includeColdTemp ?? true) : (svc?.includeHotTemp ?? true),
+    );
+    const tempsOk = tempSpecs.every(
+      ({ field, camera }) =>
+        evaluateTemperature(draft.quality.manana[field], camera.min, camera.max) !== "pendiente",
+    );
+    if (!tempsOk) return false;
+    if (
+      (!hotelOps || hotelOps.showStaffDining) &&
+      (svc?.includeStaffDiningOpening ?? true) &&
+      !draft.buffetOpening.staffBreakfastOk
+    ) {
+      return false;
+    }
+    return true;
+  })();
+
+  if (alertSettings.servicePreOpeningEnabled) {
+    const desayunoOpenMin =
+      parseHHMMToMinutes(getActiveServiceSchedule("desayuno", effectiveConfig, season).openTime) ?? 450;
+    const poolBarOpenMin =
+      parseHHMMToMinutes(getActiveServiceSchedule("poolBar", effectiveConfig, season).openTime) ?? 630;
+    const lunchOpenMin =
+      parseHHMMToMinutes(getActiveServiceSchedule("almuerzo", effectiveConfig, season).openTime) ?? 780;
+    const dinnerOpenMin =
+      parseHHMMToMinutes(getActiveServiceSchedule("cena", effectiveConfig, season).openTime) ??
+      (season === "verano" ? 1140 : 1110);
+
+    const openingWindows: Array<{
+      id: string;
+      title: string;
+      openMin: number;
+      afterDuration: number;
+      enabled: boolean;
+      done: boolean;
+    }> = [
+      {
+        id: "desayuno",
+        title: `Apertura ${hotelOps?.qualityServices.manana.label.toLowerCase() ?? "bufet desayuno"}`,
+        openMin: desayunoOpenMin,
+        afterDuration: 60,
+        enabled: !hotelOps || hotelOps.qualityServices.manana.enabled,
+        done: isMorningQualityComplete,
+      },
+      {
+        id: "poolBarOk",
+        title: "Apertura Bar Piscina",
+        openMin: poolBarOpenMin,
+        afterDuration: 60,
+        enabled:
+          !hotelOps ||
+          (hotelOps.showPoolBar &&
+            hotelOps.qualityServices.manana.enabled &&
+            hotelOps.qualityServices.manana.includeBuffetOpening),
+        done: draft.buffetOpening.poolBarOk,
+      },
+      {
+        id: "lunchOk",
+        title: `Apertura ${hotelOps?.qualityServices.tarde.label.toLowerCase() ?? "bufet almuerzo"}`,
+        openMin: lunchOpenMin,
+        afterDuration: 90,
+        enabled:
+          !hotelOps ||
+          (hotelOps.qualityServices.tarde.enabled &&
+            hotelOps.qualityServices.tarde.includeBuffetOpening),
+        done: draft.buffetOpening.lunchOk,
+      },
+      {
+        id: "dinnerOk",
+        title: seasonalEnabled
+          ? `Apertura ${hotelOps?.qualityServices.noche.label.toLowerCase() ?? "bufet cena"} (${season})`
+          : `Apertura ${hotelOps?.qualityServices.noche.label.toLowerCase() ?? "bufet cena"}`,
+        openMin: dinnerOpenMin,
+        afterDuration: 90,
+        enabled:
+          !hotelOps ||
+          (hotelOps.qualityServices.noche.enabled &&
+            hotelOps.qualityServices.noche.includeBuffetOpening),
+        done: draft.buffetOpening.dinnerOk,
+      },
+    ];
+
+    for (const w of openingWindows) {
+      if (
+        w.enabled &&
+        !w.done &&
+        isMinutesInsideWindow(nowMinutes, w.openMin - preLead, preLead + w.afterDuration)
+      ) {
+        const isLate = isMinutesInsideWindow(nowMinutes, w.openMin, w.afterDuration);
+        reminders.push({
+          id: `auto-buffet-${w.id}`,
+          priority: isLate ? "critical" : "warning",
+          title: w.title,
+          detail: "Comida, temperaturas y presentación pendientes en Calidad.",
+          badge: isLate ? "En hora" : "Próxima",
+          actionLabel: "Ir a Calidad",
+          actionTarget: "calidad",
+        });
+      }
     }
   }
 
@@ -521,7 +588,7 @@ export function buildAutomaticReminders(params: {
     }
   }
 
-  // 9. User-configured scheduled alert rules (relative to services, task hours, timeline blocks, or fixed time)
+  // 9. User-configured scheduled alert rules (relative to services, task/group hours, timeline blocks, or fixed time)
   if (effectiveConfig && effectiveConfig.customAlertRules.length > 0) {
     const weekday = dateKey ? (parseDateKey(dateKey)?.getDay() ?? null) : null;
     for (const rule of effectiveConfig.customAlertRules) {
@@ -530,6 +597,21 @@ export function buildAutomaticReminders(params: {
         if (effectiveConfig.hiddenTaskKeys.includes(rule.taskKey)) continue;
         if (Boolean(draft.checks[rule.taskKey])) continue;
         if (dateKey && draft.periodicTasks?.[rule.taskKey]?.lastDoneDate === dateKey) continue;
+      }
+      if (rule.groupId) {
+        const linkedGroup = effectiveGroups.find((g) => g.id === rule.groupId);
+        if (!linkedGroup || linkedGroup.items.length === 0) continue;
+        const allDone = linkedGroup.items.every((_, idx) => {
+          const itemKey = getGroupItemKey(linkedGroup, idx);
+          return Boolean(draft.checks[itemKey]) || (Boolean(dateKey) && draft.periodicTasks?.[itemKey]?.lastDoneDate === dateKey);
+        });
+        if (allDone) continue;
+      }
+      if (rule.serviceId) {
+        if (rule.serviceId === "poolBar" && (!hotelOps?.showPoolBar || draft.buffetOpening.poolBarOk)) continue;
+        if (rule.serviceId === "tarde" && ((hotelOps && !hotelOps.qualityServices.tarde.enabled) || draft.buffetOpening.lunchOk)) continue;
+        if (rule.serviceId === "noche" && ((hotelOps && !hotelOps.qualityServices.noche.enabled) || draft.buffetOpening.dinnerOk)) continue;
+        if (rule.serviceId === "manana" && ((hotelOps && !hotelOps.qualityServices.manana.enabled) || isMorningQualityComplete)) continue;
       }
       if (rule.weekdays.length > 0 && weekday !== null && !rule.weekdays.includes(weekday)) continue;
       const triggerMin = resolveAlertRuleTriggerMinutes(rule, effectiveConfig, season);

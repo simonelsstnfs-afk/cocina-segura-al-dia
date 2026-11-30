@@ -1,13 +1,19 @@
 import { ClipboardCheck, AlertTriangle, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  BUFFET_OPENING_ITEMS, BUFFET_SEASON_LABELS, QUALITY_SHIFTS, STAFF_DINING_OPENING_ITEMS,
+  BUFFET_SEASON_LABELS, QUALITY_SHIFTS,
   calculateBuffetOpeningProgress, calculateQualityProgress, createDefaultKitchenConfig,
-  evaluateTemperature, getActiveQualityChecks, getQualityOutOfRange, getQualityTemperatureSpecs,
-  isQualityCheckDone, sanitizeTemperatureInput, toggleTemperatureSign,
+  evaluateTemperature, getActiveQualityChecks, getActiveServiceSchedule, getQualityOutOfRange, getQualityTemperatureSpecs,
+  isQualityCheckDone, resolveBuffetOpeningItems, resolveStaffDiningItems, sanitizeTemperatureInput, toggleTemperatureSign,
   type BuffetOpeningRecord, type BuffetSeason, type CameraSpec, type KitchenConfig,
-  type QualityRecord, type QualityShift, type QualityShiftRecord,
+  type QualityRecord, type QualityShift, type QualityShiftRecord, type ServiceScheduleId,
 } from "@/lib/appcc-data";
+
+const QUALITY_SHIFT_TO_SERVICE_ID: Record<QualityShift, Extract<ServiceScheduleId, "desayuno" | "almuerzo" | "cena">> = {
+  manana: "desayuno",
+  tarde: "almuerzo",
+  noche: "cena",
+};
 
 interface Props {
   quality: QualityRecord;
@@ -47,8 +53,12 @@ export function AppccQuality({
 }: Props) {
   const effectiveConfig = kitchenConfig ?? createDefaultKitchenConfig();
   const hotelOps = effectiveConfig.hotelOps;
+  const seasonalEnabled = effectiveConfig.seasonalEnabled !== false;
   const activeChecks = getActiveQualityChecks(effectiveConfig);
-  const visibleBuffetItems = BUFFET_OPENING_ITEMS.filter((item) => {
+  const resolvedBuffetItems = resolveBuffetOpeningItems(effectiveConfig, buffetOpening.season);
+  const resolvedStaffItems = resolveStaffDiningItems(effectiveConfig, buffetOpening.season);
+
+  const visibleBuffetItems = resolvedBuffetItems.filter((item) => {
     if (item.id === "poolBarOk") {
       return hotelOps.showPoolBar && hotelOps.qualityServices.manana.enabled && hotelOps.qualityServices.manana.includeBuffetOpening;
     }
@@ -58,7 +68,7 @@ export function AppccQuality({
     return hotelOps.qualityServices.noche.enabled && hotelOps.qualityServices.noche.includeBuffetOpening;
   });
   const visibleStaffItems = hotelOps.showStaffDining
-    ? STAFF_DINING_OPENING_ITEMS.filter((item) => {
+    ? resolvedStaffItems.filter((item) => {
         if (item.id === "staffBreakfastOk") {
           return hotelOps.qualityServices.manana.enabled && hotelOps.qualityServices.manana.includeStaffDiningOpening;
         }
@@ -96,33 +106,34 @@ export function AppccQuality({
             </h3>
             <span className="text-xs font-semibold text-muted-foreground">{buffetDone}/{visibleBuffetItems.length} OK</span>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/50 px-3 py-2">
-            <span className="text-xs font-bold text-foreground">Temporada activa:</span>
-            <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Temporada de horarios de bufet">
-              {(["verano", "invierno"] as const).map((season) => {
-                const active = buffetOpening.season === season;
-                return (
-                  <button
-                    key={season}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onBuffetOpeningChange({ ...buffetOpening, season })}
-                    className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
-                      active
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary text-secondary-foreground hover:bg-accent"
-                    }`}
-                  >
-                    {BUFFET_SEASON_LABELS[season]}
-                  </button>
-                );
-              })}
+          {seasonalEnabled && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/50 px-3 py-2">
+              <span className="text-xs font-bold text-foreground">Temporada activa:</span>
+              <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Temporada de horarios de bufet">
+                {(["verano", "invierno"] as const).map((season) => {
+                  const active = buffetOpening.season === season;
+                  return (
+                    <button
+                      key={season}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onBuffetOpeningChange({ ...buffetOpening, season })}
+                      className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                        active
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-secondary text-secondary-foreground hover:bg-accent"
+                      }`}
+                    >
+                      {BUFFET_SEASON_LABELS[season]}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
           <div>
             {visibleBuffetItems.map((item) => {
               const checked = buffetOpening[item.id];
-              const sameHours = item.hours.verano === item.hours.invierno;
               const activeHours = item.hours[buffetOpening.season];
               const secondaryHours = item.hours[otherSeason];
               return (
@@ -139,8 +150,8 @@ export function AppccQuality({
                       {item.title} · {item.checkLabel}
                     </span>
                     <span className="mt-0.5 block text-xs text-muted-foreground">
-                      {sameHours ? (
-                        <span className="font-mono font-semibold text-foreground">{activeHours}</span>
+                      {!item.hasSeasonalDiff ? (
+                        <span className="font-mono font-semibold text-foreground">{item.activeHours}</span>
                       ) : (
                         <>
                           <span className="font-mono font-semibold text-foreground">
@@ -203,14 +214,22 @@ export function AppccQuality({
       )}
       {enabledShifts.map((shift) => {
         const svc = hotelOps.qualityServices[shift.id];
+        const svcSchedule = getActiveServiceSchedule(
+          QUALITY_SHIFT_TO_SERVICE_ID[shift.id],
+          effectiveConfig,
+          buffetOpening.season,
+        );
         const tempSpecs = getQualityTemperatureSpecs(cameras).filter(({ field }) =>
           field === "coldTemp" ? svc.includeColdTemp : svc.includeHotTemp,
         );
         return (
           <section key={shift.id} aria-label={`Calidad ${svc.label}`} className="appcc-card">
-            <h3 className="appcc-section-title">
-              {svc.label.toUpperCase()} · ({shift.label.toUpperCase()})
-            </h3>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="appcc-section-title m-0">
+                {svc.label.toUpperCase()} · ({shift.label.toUpperCase()})
+              </h3>
+              <span className="appcc-badge font-mono">{svcSchedule.activeRange}</span>
+            </div>
             <div>
               {activeChecks.map((check) => {
                 const isDone = isQualityCheckDone(quality[shift.id], check.id);

@@ -15,9 +15,10 @@ import { CAMARAS } from "@/lib/appcc-data";
 import {
   CAMERA_RANGE_PRESETS,
   TIMELINE_BLOCK_IDS,
-  TIMELINE_BLOCK_LABELS,
   createDefaultHotelOps,
+  formatBlockTimeWindow,
   formatOilChangeDaysLabel,
+  getEffectiveBlockSchedule,
   type ConfigQualityServiceId,
   type CustomCameraDefinition,
   type HotelOperationsConfig,
@@ -295,11 +296,15 @@ export function HotelAndCamerasTab({
                         }
                         className="appcc-input py-1.5 text-xs font-semibold text-foreground"
                       >
-                        {TIMELINE_BLOCK_IDS.map((bId) => (
-                          <option key={bId} value={bId}>
-                            {TIMELINE_BLOCK_LABELS[bId]}
-                          </option>
-                        ))}
+                        {TIMELINE_BLOCK_IDS.map((bId) => {
+                          const eff = getEffectiveBlockSchedule(bId, config);
+                          return (
+                            <option key={bId} value={bId}>
+                              {eff.label} ({formatBlockTimeWindow(eff.startTime, eff.endTime)})
+                              {!eff.enabled ? " · Oculta" : ""}
+                            </option>
+                          );
+                        })}
                         <option value="none">Solo en Zonas (no en Mi Turno)</option>
                       </select>
                     </label>
@@ -831,6 +836,7 @@ export function HotelAndCamerasTab({
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {TIMELINE_BLOCK_IDS.map((bId) => {
                     const active = hotelOps.fryerBlockIds.includes(bId);
+                    const eff = getEffectiveBlockSchedule(bId, config);
                     return (
                       <button
                         key={bId}
@@ -845,9 +851,10 @@ export function HotelAndCamerasTab({
                           active
                             ? "bg-primary text-primary-foreground"
                             : "border border-border bg-card text-muted-foreground"
-                        }`}
+                        } ${!eff.enabled ? "opacity-60" : ""}`}
                       >
-                        {TIMELINE_BLOCK_LABELS[bId].split(" ")[0]}
+                        {eff.label}
+                        {!eff.enabled ? " (oculta)" : ""}
                       </button>
                     );
                   })}

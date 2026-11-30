@@ -8,7 +8,10 @@ import {
   type ShiftId,
 } from "./appcc-data";
 import {
+  DEFAULT_BLOCK_SCHEDULES,
+  TIMELINE_BLOCK_SHORT_LABELS,
   formatBlockTimeWindow,
+  formatMinutesAsHHMM,
   getEffectiveBlockSchedule,
   getQualityServiceForBlock,
   isMinutesInBlockRange,
@@ -25,6 +28,7 @@ export interface TimelineBlock {
   shortLabel: string;
   title: string;
   timeWindow: string;
+  enabled?: boolean | undefined;
   startMinutes?: number | undefined;
   endMinutes?: number | undefined;
   subtitle: string;
@@ -129,28 +133,34 @@ for (const block of [APERTURA_BLOCK, SERVICIO_MEDIODIA_BLOCK, TARDE_REVISION_BLO
 }
 
 /**
- * Resolves customized timeline blocks (time ranges and group-to-block assignments)
- * while falling back cleanly to defaults when no customization is present.
+ * Resolves customized timeline blocks (time ranges, enabled state, custom labels,
+ * and group-to-block assignments) while falling back cleanly to defaults when
+ * no customization is present and re-routing orphaned groups from disabled blocks.
  */
 export function resolveTimelineBlocks(
   config?: KitchenConfig,
   resolvedGroups?: ReadonlyArray<ChecklistGroup>,
 ): TimelineBlock[] {
-  const effectiveBlocks = TIMELINE_BLOCKS.map((base) => {
+  const effectiveBlocks: TimelineBlock[] = TIMELINE_BLOCKS.map((base) => {
     const schedule = getEffectiveBlockSchedule(base.id, config);
     const startMinutes = parseHHMMToMinutes(schedule.startTime) ?? 0;
     const endMinutes = parseHHMMToMinutes(schedule.endTime) ?? 0;
     const qualityService = config ? getQualityServiceForBlock(base.id, config) : undefined;
-    const qualityHintShift: QualityShift | undefined = config
-      ? qualityService?.id
-      : base.qualityHintShift;
+    const qualityHintShift: QualityShift | undefined = schedule.enabled
+      ? config
+        ? qualityService?.id
+        : base.qualityHintShift
+      : undefined;
     const includeFryers = config
       ? config.hotelOps.showFryers && config.hotelOps.fryerBlockIds.includes(base.id)
       : base.includeFryers;
 
     return {
       ...base,
+      shortLabel: schedule.label,
+      title: schedule.label !== TIMELINE_BLOCK_SHORT_LABELS[base.id] ? schedule.label : base.title,
       timeWindow: formatBlockTimeWindow(schedule.startTime, schedule.endTime),
+      enabled: schedule.enabled,
       startMinutes,
       endMinutes,
       ...(includeFryers !== undefined ? { includeFryers } : {}),
@@ -158,6 +168,27 @@ export function resolveTimelineBlocks(
       groupIds: [] as string[],
     };
   });
+
+  const enabledBlocks = effectiveBlocks.filter((b) => b.enabled !== false);
+  const fallbackTargetBlock =
+    enabledBlocks[enabledBlocks.length - 1] ?? effectiveBlocks[effectiveBlocks.length - 1];
+
+  const assignGroupToTargets = (groupId: string, targetBlockIds: ReadonlyArray<TimelineBlockId>) => {
+    if (targetBlockIds.length === 0) return;
+    let pushed = false;
+    for (const bId of targetBlockIds) {
+      const targetBlock = blockById.get(bId);
+      if (targetBlock && targetBlock.enabled !== false) {
+        if (!targetBlock.groupIds.includes(groupId)) {
+          targetBlock.groupIds.push(groupId);
+        }
+        pushed = true;
+      }
+    }
+    if (!pushed && fallbackTargetBlock && !fallbackTargetBlock.groupIds.includes(groupId)) {
+      fallbackTargetBlock.groupIds.push(groupId);
+    }
+  };
 
   if (!config && !resolvedGroups) {
     return effectiveBlocks.map((block, index) => ({
@@ -171,7 +202,12 @@ export function resolveTimelineBlocks(
   if (resolvedGroups) {
     for (const group of resolvedGroups) {
       if (isPeriodicGroupId(group.id)) {
-        blockById.get("tarde_revision")?.groupIds.push(group.id);
+        const tardeBlock = blockById.get("tarde_revision");
+        const periodicTarget =
+          tardeBlock && tardeBlock.enabled !== false ? tardeBlock : fallbackTargetBlock;
+        if (periodicTarget && !periodicTarget.groupIds.includes(group.id)) {
+          periodicTarget.groupIds.push(group.id);
+        }
         continue;
       }
       const override = config?.groupOverrides[group.id];
@@ -187,23 +223,16 @@ export function resolveTimelineBlocks(
         targetBlockIds = DEFAULT_BLOCK_MAP[group.id] ?? DEFAULT_SHIFT_BLOCKS[group.shift];
       }
 
-      for (const bId of targetBlockIds) {
-        const targetBlock = blockById.get(bId);
-        if (targetBlock && !targetBlock.groupIds.includes(group.id)) {
-          targetBlock.groupIds.push(group.id);
-        }
-      }
+      assignGroupToTargets(group.id, targetBlockIds);
     }
     return effectiveBlocks;
   }
 
   for (const block of TIMELINE_BLOCKS) {
-    const target = blockById.get(block.id);
-    if (!target) continue;
     for (const gid of block.groupIds) {
       const override = config?.groupOverrides[gid];
       if (override?.blockIds !== undefined || override?.shift !== undefined) continue;
-      target.groupIds.push(gid);
+      assignGroupToTargets(gid, [block.id]);
     }
   }
 
@@ -211,12 +240,7 @@ export function resolveTimelineBlocks(
     for (const cg of config.customGroups) {
       const override = config.groupOverrides[cg.id];
       if (override?.blockIds !== undefined) continue;
-      for (const bId of cg.blockIds) {
-        const target = blockById.get(bId);
-        if (target && !target.groupIds.includes(cg.id)) {
-          target.groupIds.push(cg.id);
-        }
-      }
+      assignGroupToTargets(cg.id, cg.blockIds);
     }
 
     for (const [gid, override] of Object.entries(config.groupOverrides)) {
@@ -228,35 +252,155 @@ export function resolveTimelineBlocks(
           : override.shift !== undefined
             ? DEFAULT_SHIFT_BLOCKS[override.shift]
             : customGroup?.blockIds ?? DEFAULT_BLOCK_MAP[gid] ?? [];
-      for (const bId of targetBlockIds) {
-        const target = blockById.get(bId);
-        if (target && !target.groupIds.includes(gid)) {
-          target.groupIds.push(gid);
-        }
-      }
+      assignGroupToTargets(gid, targetBlockIds);
     }
   }
 
   return effectiveBlocks;
 }
 
-/** Selects the active timeline block matching the current minute of day (`0..1439`). */
+/** Filters timeline blocks to currently enabled shifts (preserving at least one block). */
+export function getEnabledTimelineBlocks(
+  blocks: ReadonlyArray<TimelineBlock>,
+): TimelineBlock[] {
+  const enabled = blocks.filter((b) => b.enabled !== false);
+  return enabled.length > 0 ? enabled : [...blocks];
+}
+
+function resolveBlockMinuteBounds(block: TimelineBlock): { start: number; end: number } {
+  const def = DEFAULT_BLOCK_SCHEDULES[block.id];
+  const start = block.startMinutes ?? parseHHMMToMinutes(def.startTime) ?? 0;
+  const end = block.endMinutes ?? parseHHMMToMinutes(def.endTime) ?? 0;
+  return { start, end };
+}
+
+/** Returns ALL enabled timeline blocks currently in progress at `nowMinutes`. */
+export function getMatchingTimelineBlocks(
+  nowMinutes: number,
+  blocks: ReadonlyArray<TimelineBlock> = TIMELINE_BLOCKS,
+): TimelineBlock[] {
+  const enabledBlocks = getEnabledTimelineBlocks(blocks);
+  return enabledBlocks.filter((block) => {
+    const { start, end } = resolveBlockMinuteBounds(block);
+    return isMinutesInBlockRange(nowMinutes, start, end);
+  });
+}
+
+/** Selects the primary active timeline block for `nowMinutes` (supports overlaps and off-hours). */
 export function getTimelineBlockForMinutes(
   nowMinutes: number,
   blocks: ReadonlyArray<TimelineBlock> = TIMELINE_BLOCKS,
 ): TimelineBlock {
-  for (const block of blocks) {
-    if (
-      block.startMinutes !== undefined &&
-      block.endMinutes !== undefined &&
-      isMinutesInBlockRange(nowMinutes, block.startMinutes, block.endMinutes)
-    ) {
-      return block;
-    }
+  const normalizedNow = ((Math.round(nowMinutes) % 1440) + 1440) % 1440;
+  const enabledBlocks = getEnabledTimelineBlocks(blocks);
+  const matching = getMatchingTimelineBlocks(normalizedNow, enabledBlocks);
+
+  if (matching.length === 1 && matching[0]) {
+    return matching[0];
   }
-  const normalizedHour = Math.floor((((Math.round(nowMinutes) % 1440) + 1440) % 1440) / 60);
+
+  if (matching.length > 1) {
+    let best = matching[0]!;
+    let smallestElapsed = 1440;
+    for (const block of matching) {
+      const { start } = resolveBlockMinuteBounds(block);
+      const elapsed = (((normalizedNow - start) % 1440) + 1440) % 1440;
+      if (elapsed < smallestElapsed) {
+        smallestElapsed = elapsed;
+        best = block;
+      }
+    }
+    return best;
+  }
+
+  if (enabledBlocks.length > 0) {
+    let nextBlock = enabledBlocks[0]!;
+    let smallestWait = 1441;
+    for (const block of enabledBlocks) {
+      const { start } = resolveBlockMinuteBounds(block);
+      const wait = (((start - normalizedNow) % 1440) + 1440) % 1440;
+      if (wait < smallestWait) {
+        smallestWait = wait;
+        nextBlock = block;
+      }
+    }
+    return nextBlock;
+  }
+
+  const normalizedHour = Math.floor(normalizedNow / 60);
   const fallback = getTimelineBlockForHour(normalizedHour);
   return blocks.find((b) => b.id === fallback.id) ?? blocks[0] ?? fallback;
+}
+
+/** Sorts checklist groups chronologically relative to a block's opening minute, leaving untimed groups after. */
+export function sortGroupsChronologicallyForBlock<
+  T extends { id: string; scheduledTime?: string | undefined },
+>(groups: ReadonlyArray<T>, blockStartMinutes = 0): T[] {
+  const baseStart = ((Math.round(blockStartMinutes) % 1440) + 1440) % 1440;
+  return groups
+    .map((group, index) => {
+      const parsedMin = parseHHMMToMinutes(group.scheduledTime);
+      const relMin =
+        parsedMin !== null ? (((parsedMin - baseStart) % 1440) + 1440) % 1440 : Number.POSITIVE_INFINITY;
+      return { group, index, relMin };
+    })
+    .sort((a, b) => {
+      if (a.relMin !== b.relMin) return a.relMin - b.relMin;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.group);
+}
+
+/** Detects overlapping intervals between enabled shifts (for calm handover visibility in SchedulesConfigTab). */
+export function getBlockOverlapPairs(
+  blocks: ReadonlyArray<TimelineBlock>,
+): Array<{ a: TimelineBlock; b: TimelineBlock; overlapRange: string }> {
+  const enabledBlocks = getEnabledTimelineBlocks(blocks);
+  const pairs: Array<{ a: TimelineBlock; b: TimelineBlock; overlapRange: string }> = [];
+
+  for (let i = 0; i < enabledBlocks.length; i += 1) {
+    const a = enabledBlocks[i]!;
+    const aBounds = resolveBlockMinuteBounds(a);
+    for (let j = i + 1; j < enabledBlocks.length; j += 1) {
+      const b = enabledBlocks[j]!;
+      const bBounds = resolveBlockMinuteBounds(b);
+      let startMin: number | null = null;
+      const segments: Array<[number, number]> = [];
+      for (let m = 0; m < 1440; m += 1) {
+        const both =
+          isMinutesInBlockRange(m, aBounds.start, aBounds.end) &&
+          isMinutesInBlockRange(m, bBounds.start, bBounds.end);
+        if (both && startMin === null) {
+          startMin = m;
+        } else if (!both && startMin !== null) {
+          segments.push([startMin, m]);
+          startMin = null;
+        }
+      }
+      if (startMin !== null) {
+        segments.push([startMin, 1440]);
+      }
+      if (segments.length === 0) continue;
+
+      if (segments.length === 2 && segments[0]![0] === 0 && segments[1]![1] === 1440) {
+        pairs.push({
+          a,
+          b,
+          overlapRange: `${formatMinutesAsHHMM(segments[1]![0])} – ${formatMinutesAsHHMM(segments[0]![1])}`,
+        });
+      } else {
+        pairs.push({
+          a,
+          b,
+          overlapRange: segments
+            .map(([s, e]) => `${formatMinutesAsHHMM(s)} – ${formatMinutesAsHHMM(e % 1440)}`)
+            .join(", "),
+        });
+      }
+    }
+  }
+
+  return pairs;
 }
 
 /** Calculates completion progress for a single APPCC checklist group. */

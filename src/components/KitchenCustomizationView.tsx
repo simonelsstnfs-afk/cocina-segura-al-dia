@@ -25,6 +25,7 @@ interface KitchenCustomizationViewProps {
   config: KitchenConfig;
   season: "verano" | "invierno";
   onChange: (next: KitchenConfig) => void;
+  onSeasonChange: (season: "verano" | "invierno") => void;
   onBack: () => void;
 }
 
@@ -34,6 +35,7 @@ export function KitchenCustomizationView({
   config,
   season,
   onChange,
+  onSeasonChange,
   onBack,
 }: KitchenCustomizationViewProps) {
   const [activeTab, setActiveTab] = useState<CustomTabId>("tareas");
@@ -172,7 +174,12 @@ export function KitchenCustomizationView({
       )}
 
       {activeTab === "horarios" && (
-        <SchedulesConfigTab config={config} onChange={onChange} />
+        <SchedulesConfigTab
+          config={config}
+          season={season}
+          onChange={onChange}
+          onSeasonChange={onSeasonChange}
+        />
       )}
 
       {activeTab === "hotel" && (

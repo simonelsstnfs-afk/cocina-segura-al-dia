@@ -22,21 +22,22 @@ import { AppccPeriodicTasksPanel } from "@/components/AppccPeriodicTasksPanel";
 import { AppccTemperaturesSection } from "@/components/AppccTemperaturesSection";
 import type { ZoneId } from "@/components/ZonesExplorer";
 import {
-  BUFFET_OPENING_ITEMS,
   BUFFET_SEASON_LABELS,
   CAMARAS,
   CHECKLIST_GROUPS,
   SHIFT_LABELS,
-  STAFF_DINING_OPENING_ITEMS,
   calculateBuffetOpeningProgress,
   calculateQualityProgress,
   createDefaultKitchenConfig,
   evaluateTemperature,
   getActiveQualityChecks,
+  getActiveServiceSchedule,
   getQualityTemperatureSpecs,
   isPeriodicGroupId,
   isQualityCheckDone,
   parsePolarPercentage,
+  resolveBuffetOpeningItems,
+  resolveStaffDiningItems,
   sanitizeTemperatureInput,
   toggleTemperatureSign,
   type BuffetOpeningRecord,
@@ -49,6 +50,7 @@ import {
   type QualityRecord,
   type QualityShift,
   type SavedShiftRecord,
+  type ServiceScheduleId,
   type ShiftId,
   type ShowCookingCleaningRecord,
 } from "@/lib/appcc-data";
@@ -58,11 +60,14 @@ import type { NotificationsSummary, NotificationsTabId } from "@/lib/reminders-e
 import {
   TIMELINE_BLOCKS,
   advanceOpenStepsOnCompletion,
+  getEnabledTimelineBlocks,
   getFirstIncompleteStepId,
   getGreetingForHour,
   getGroupProgress,
+  getMatchingTimelineBlocks,
   getTemperaturesProgress,
   getTimelineBlockForMinutes,
+  sortGroupsChronologicallyForBlock,
   type TimelineBlock,
   type TimelineBlockId,
   type TimelineStepState,
@@ -76,6 +81,7 @@ interface TimelineAssistantProps {
   kitchenConfig?: KitchenConfig | undefined;
   supplierOrderRules?: ReadonlyArray<KitchenOrderRule> | undefined;
   todayKey: string;
+  nowMinutes?: number | undefined;
   fechaTexto: string;
   userIdentity: string;
   schedule: KitchenSchedule;
@@ -243,6 +249,7 @@ export function TimelineAssistant({
   kitchenConfig,
   supplierOrderRules,
   todayKey,
+  nowMinutes,
   fechaTexto,
   userIdentity,
   schedule,
@@ -270,6 +277,7 @@ export function TimelineAssistant({
   onGoToControl,
 }: TimelineAssistantProps) {
   const effectiveBlocks = blocks ?? TIMELINE_BLOCKS;
+  const visibleBlocks = useMemo(() => getEnabledTimelineBlocks(effectiveBlocks), [effectiveBlocks]);
   const effectiveGroups = checklistGroups ?? CHECKLIST_GROUPS;
   const effectiveCameras = cameras ?? CAMARAS;
   const effectiveConfig = useMemo(
@@ -277,28 +285,39 @@ export function TimelineAssistant({
     [draft.kitchenConfig, kitchenConfig],
   );
   const hotelOps = effectiveConfig.hotelOps;
-  const nowDate = new Date();
-  const currentHour = nowDate.getHours();
-  const currentMinutes = currentHour * 60 + nowDate.getMinutes();
+  const seasonalEnabled = effectiveConfig.seasonalEnabled !== false;
+  const currentMinutes = useMemo(() => {
+    if (nowMinutes !== undefined) return nowMinutes;
+    const d = new Date();
+    return d.getHours() * 60 + d.getMinutes();
+  }, [nowMinutes]);
+  const currentHour = Math.floor((((Math.round(currentMinutes) % 1440) + 1440) % 1440) / 60);
+  const matchingBlocks = useMemo(
+    () => getMatchingTimelineBlocks(currentMinutes, visibleBlocks),
+    [currentMinutes, visibleBlocks],
+  );
+  const matchingBlockIds = useMemo(
+    () => new Set(matchingBlocks.map((b) => b.id)),
+    [matchingBlocks],
+  );
   const realTimeBlock = useMemo(
-    () => getTimelineBlockForMinutes(currentMinutes, effectiveBlocks),
-    [currentMinutes, effectiveBlocks],
+    () => getTimelineBlockForMinutes(currentMinutes, visibleBlocks),
+    [currentMinutes, visibleBlocks],
   );
   const [selectedBlockId, setSelectedBlockId] = useState<TimelineBlockId>(() => realTimeBlock.id);
 
   const activeBlock = useMemo(
-    () => effectiveBlocks.find((b) => b.id === selectedBlockId) ?? realTimeBlock,
-    [effectiveBlocks, realTimeBlock, selectedBlockId],
+    () => visibleBlocks.find((b) => b.id === selectedBlockId) ?? realTimeBlock,
+    [visibleBlocks, realTimeBlock, selectedBlockId],
   );
 
-  const dailyBlockGroups = useMemo(
-    () =>
-      activeBlock.groupIds
-        .map((id) => effectiveGroups.find((g) => g.id === id))
-        .filter((g): g is NonNullable<typeof g> => Boolean(g))
-        .filter((g) => !isPeriodicGroupId(g.id) && g.items.length > 0),
-    [activeBlock, effectiveGroups],
-  );
+  const dailyBlockGroups = useMemo(() => {
+    const groups = activeBlock.groupIds
+      .map((id) => effectiveGroups.find((g) => g.id === id))
+      .filter((g): g is NonNullable<typeof g> => Boolean(g))
+      .filter((g) => !isPeriodicGroupId(g.id) && g.items.length > 0);
+    return sortGroupsChronologicallyForBlock(groups, activeBlock.startMinutes);
+  }, [activeBlock.groupIds, activeBlock.startMinutes, effectiveGroups]);
 
   const tempsProgress = useMemo(
     () => getTemperaturesProgress(draft.temps, effectiveCameras),
@@ -320,6 +339,17 @@ export function TimelineAssistant({
     const svc = hotelOps.qualityServices[qualityShift];
     if (!svc || !svc.enabled) return null;
 
+    const serviceScheduleMap: Record<QualityShift, Extract<ServiceScheduleId, "desayuno" | "almuerzo" | "cena">> = {
+      manana: "desayuno",
+      tarde: "almuerzo",
+      noche: "cena",
+    };
+    const serviceHours = getActiveServiceSchedule(
+      serviceScheduleMap[qualityShift],
+      effectiveConfig,
+      draft.buffetOpening.season,
+    ).activeRange;
+
     const buffetItemId =
       qualityShift === "manana"
         ? "poolBarOk"
@@ -335,13 +365,21 @@ export function TimelineAssistant({
 
     const showBuffetItem =
       svc.includeBuffetOpening && (qualityShift !== "manana" || hotelOps.showPoolBar);
+    const resolvedBuffetItems = resolveBuffetOpeningItems(
+      effectiveConfig,
+      draft.buffetOpening.season,
+    );
     const buffetItem = showBuffetItem
-      ? BUFFET_OPENING_ITEMS.find((b) => b.id === buffetItemId)
+      ? resolvedBuffetItems.find((b) => b.id === buffetItemId)
       : undefined;
 
     const showStaffItem = hotelOps.showStaffDining && svc.includeStaffDiningOpening;
+    const resolvedStaffItems = resolveStaffDiningItems(
+      effectiveConfig,
+      draft.buffetOpening.season,
+    );
     const staffItem = showStaffItem
-      ? STAFF_DINING_OPENING_ITEMS.find((s) => s.id === staffItemId)
+      ? resolvedStaffItems.find((s) => s.id === staffItemId)
       : undefined;
 
     const activeChecks = getActiveQualityChecks(effectiveConfig);
@@ -373,6 +411,7 @@ export function TimelineAssistant({
     return {
       qualityShift,
       serviceLabel: svc.label,
+      serviceHours,
       buffetItem,
       staffItem,
       activeChecks,
@@ -589,12 +628,21 @@ export function TimelineAssistant({
   }
 
   const startHourLabel = activeBlock.timeWindow.split(/[–-]/)[0]?.trim() || "";
-  const activeBlockIdx = effectiveBlocks.findIndex((b) => b.id === activeBlock.id);
+  const activeBlockIdx = visibleBlocks.findIndex((b) => b.id === activeBlock.id);
   const nextBlock =
-    activeBlockIdx >= 0 && activeBlockIdx + 1 < effectiveBlocks.length
-      ? effectiveBlocks[activeBlockIdx + 1]
+    activeBlockIdx >= 0 && activeBlockIdx + 1 < visibleBlocks.length
+      ? visibleBlocks[activeBlockIdx + 1]
       : undefined;
   const nextBlockStartHour = nextBlock?.timeWindow.split(/[–-]/)[0]?.trim() || "";
+  const isKitchenBetweenShifts = matchingBlocks.length === 0;
+  const tabGridClass =
+    visibleBlocks.length === 1
+      ? "grid-cols-1"
+      : visibleBlocks.length === 2
+        ? "grid-cols-2"
+        : visibleBlocks.length === 3
+          ? "grid-cols-3"
+          : "grid-cols-4";
 
   return (
     <div className="space-y-4">
@@ -602,7 +650,11 @@ export function TimelineAssistant({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
-              TURNO ACTUAL
+              {isKitchenBetweenShifts
+                ? `FUERA DE TURNO · PRÓXIMO: ${realTimeBlock.shortLabel}`
+                : matchingBlockIds.has(activeBlock.id)
+                  ? `TURNO EN CURSO · ${activeBlock.timeWindow}`
+                  : `TURNO PROGRAMADO · ${activeBlock.timeWindow}`}
             </p>
             <h1 className="mt-1 flex flex-wrap items-baseline gap-2 text-2xl font-extrabold tracking-tight text-foreground">
               <span>{activeBlock.shortLabel}</span>
@@ -637,13 +689,13 @@ export function TimelineAssistant({
         </div>
 
         <div
-          className="mt-4 grid grid-cols-4 gap-1 rounded-2xl bg-secondary/90 p-1"
+          className={`mt-4 grid ${tabGridClass} gap-1 rounded-2xl bg-secondary/90 p-1`}
           role="tablist"
           aria-label="Bloques horarios del turno"
         >
-          {effectiveBlocks.map((block) => {
+          {visibleBlocks.map((block) => {
             const isSelected = block.id === activeBlock.id;
-            const isNow = block.id === realTimeBlock.id;
+            const isLive = matchingBlockIds.has(block.id);
             return (
               <button
                 key={block.id}
@@ -658,9 +710,9 @@ export function TimelineAssistant({
                 }`}
               >
                 <span className="block truncate">{block.shortLabel}</span>
-                {isNow && (
+                {isLive && (
                   <span className="mt-0.5 block text-[9px] font-extrabold uppercase text-primary">
-                    ● Ahora
+                    ● En curso
                   </span>
                 )}
               </button>
@@ -872,8 +924,8 @@ export function TimelineAssistant({
             qualityContext.outOfRangeCount > 0
               ? `${qualityContext.outOfRangeCount} temperatura(s) de bufet fuera de rango`
               : qualityContext.isComplete
-                ? `${qualityContext.serviceLabel} revisado ✓`
-                : `${qualityContext.completed} de ${qualityContext.total} controles pre-apertura`
+                ? `${qualityContext.serviceLabel} (${qualityContext.serviceHours}) revisado ✓`
+                : `${qualityContext.serviceHours} · ${qualityContext.completed} de ${qualityContext.total} controles pre-apertura`
           }
           badgeText={`${qualityContext.completed}/${qualityContext.total}`}
           icon={<ClipboardCheck className="size-4" />}
@@ -927,8 +979,9 @@ export function TimelineAssistant({
                         {qualityContext.buffetItem.title}
                       </span>
                       <span className="block font-mono text-[11px] text-muted-foreground">
-                        {BUFFET_SEASON_LABELS[draft.buffetOpening.season]}:{" "}
-                        {qualityContext.buffetItem.hours[draft.buffetOpening.season]}
+                        {qualityContext.buffetItem.hasSeasonalDiff && seasonalEnabled
+                          ? `${BUFFET_SEASON_LABELS[draft.buffetOpening.season]}: ${qualityContext.buffetItem.hours[draft.buffetOpening.season]}`
+                          : qualityContext.buffetItem.activeHours}
                       </span>
                     </span>
                   </label>
@@ -1118,7 +1171,9 @@ export function TimelineAssistant({
                 onClick={() => onGoToZone("calidad")}
                 className="font-extrabold text-primary hover:underline"
               >
-                Ver servicios y temporada ({BUFFET_SEASON_LABELS[draft.buffetOpening.season]}) →
+                {seasonalEnabled
+                  ? `Ver servicios y temporada (${BUFFET_SEASON_LABELS[draft.buffetOpening.season]}) →`
+                  : "Ver servicios y calidad →"}
               </button>
             </div>
           </div>
@@ -1134,7 +1189,7 @@ export function TimelineAssistant({
             onCheckToggle={onCheckToggle}
             isOpen={openStepIds.includes(group.id)}
             onToggleOpen={() => handleToggleStep(group.id)}
-            timeBadge={group.scheduledTime || startHourLabel}
+            timeBadge={group.scheduledTime}
           />
         ))}
       </div>

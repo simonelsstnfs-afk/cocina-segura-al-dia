@@ -11,6 +11,7 @@ export type TaskCadenceKind = "diaria" | "semanal" | "quincenal" | "mensual";
 export type CustomReminderAnchor =
   | "fixed"
   | "taskTime"
+  | "groupTime"
   | "desayunoOpen"
   | "poolBarOpen"
   | "lunchOpen"
@@ -67,6 +68,15 @@ export interface GroupOverride {
 export interface BlockScheduleOverride {
   startTime: string;
   endTime: string;
+  enabled?: boolean | undefined;
+  label?: string | undefined;
+}
+
+export interface EffectiveBlockSchedule {
+  startTime: string;
+  endTime: string;
+  enabled: boolean;
+  label: string;
 }
 
 export interface ServiceTimeConfig {
@@ -77,6 +87,33 @@ export interface ServiceTimeConfig {
   dinnerVeranoOpen: string;
   dinnerInviernoOpen: string;
 }
+
+export type ServiceScheduleId =
+  | "desayuno"
+  | "poolBar"
+  | "almuerzo"
+  | "cena"
+  | "staffBreakfast"
+  | "staffLunch"
+  | "staffDinner";
+
+export interface ServiceScheduleEntry {
+  openTime: string;
+  closeTime: string;
+  winterOpenTime?: string | undefined;
+  winterCloseTime?: string | undefined;
+}
+
+export type ServiceSchedulesConfig = Record<ServiceScheduleId, ServiceScheduleEntry>;
+
+export interface AlertSettingsConfig {
+  servicePreOpeningEnabled: boolean;
+  servicePreOpeningLeadMinutes: number;
+  breakfastMachinesEnabled: boolean;
+  breakfastMachinesLeadMinutes: number;
+}
+
+export type CustomAlertServiceId = "manana" | "tarde" | "noche" | "poolBar";
 
 export interface CustomAlertRule {
   id: string;
@@ -92,6 +129,9 @@ export interface CustomAlertRule {
   weekdays: number[];
   taskKey?: string | undefined;
   taskTitle?: string | undefined;
+  groupId?: string | undefined;
+  groupTitle?: string | undefined;
+  serviceId?: CustomAlertServiceId | undefined;
 }
 
 export interface CameraOverride {
@@ -156,7 +196,10 @@ export interface KitchenConfig {
   customGroups: CustomChecklistGroupDefinition[];
   groupOverrides: Record<string, GroupOverride>;
   blockSchedules: Partial<Record<ConfigTimelineBlockId, BlockScheduleOverride>>;
+  seasonalEnabled: boolean;
   serviceTimes: ServiceTimeConfig;
+  serviceSchedules: ServiceSchedulesConfig;
+  alertSettings: AlertSettingsConfig;
   customAlertRules: CustomAlertRule[];
   hiddenCameraIds: string[];
   cameraOverrides: Record<string, CameraOverride>;
@@ -180,11 +223,35 @@ export const DEFAULT_SERVICE_TIMES: ServiceTimeConfig = {
   dinnerInviernoOpen: "18:30",
 };
 
+export const DEFAULT_SERVICE_SCHEDULES: ServiceSchedulesConfig = {
+  desayuno: { openTime: "07:30", closeTime: "10:30" },
+  poolBar: { openTime: "10:30", closeTime: "18:30" },
+  almuerzo: { openTime: "13:00", closeTime: "15:30", winterOpenTime: "13:00", winterCloseTime: "15:00" },
+  cena: { openTime: "19:00", closeTime: "22:00", winterOpenTime: "18:30", winterCloseTime: "21:30" },
+  staffBreakfast: { openTime: "06:45", closeTime: "09:00" },
+  staffLunch: { openTime: "11:30", closeTime: "15:00" },
+  staffDinner: { openTime: "17:45", closeTime: "20:00" },
+};
+
+export const DEFAULT_ALERT_SETTINGS: AlertSettingsConfig = {
+  servicePreOpeningEnabled: true,
+  servicePreOpeningLeadMinutes: 45,
+  breakfastMachinesEnabled: true,
+  breakfastMachinesLeadMinutes: 90,
+};
+
 export const DEFAULT_BLOCK_SCHEDULES: Record<ConfigTimelineBlockId, BlockScheduleOverride> = {
-  apertura: { startTime: "06:00", endTime: "12:00" },
-  servicio_mediodia: { startTime: "12:00", endTime: "16:00" },
-  tarde_revision: { startTime: "16:00", endTime: "20:00" },
-  cierre_noche: { startTime: "20:00", endTime: "06:00" },
+  apertura: { startTime: "06:00", endTime: "12:00", enabled: true },
+  servicio_mediodia: { startTime: "12:00", endTime: "16:00", enabled: true },
+  tarde_revision: { startTime: "16:00", endTime: "20:00", enabled: true },
+  cierre_noche: { startTime: "20:00", endTime: "06:00", enabled: true },
+};
+
+export const HOTEL_3_SHIFTS_PRESET_SCHEDULES: Record<ConfigTimelineBlockId, BlockScheduleOverride> = {
+  apertura: { startTime: "03:00", endTime: "11:00", enabled: true, label: "Mañana" },
+  servicio_mediodia: { startTime: "08:00", endTime: "16:00", enabled: true, label: "Mediodía" },
+  tarde_revision: { startTime: "14:00", endTime: "22:00", enabled: true, label: "Tarde" },
+  cierre_noche: { startTime: "22:00", endTime: "03:00", enabled: false, label: "Cierre" },
 };
 
 export const TIMELINE_BLOCK_IDS: ConfigTimelineBlockId[] = [
@@ -193,6 +260,13 @@ export const TIMELINE_BLOCK_IDS: ConfigTimelineBlockId[] = [
   "tarde_revision",
   "cierre_noche",
 ];
+
+export const TIMELINE_BLOCK_SHORT_LABELS: Record<ConfigTimelineBlockId, string> = {
+  apertura: "Mañana",
+  servicio_mediodia: "Mediodía",
+  tarde_revision: "Tarde",
+  cierre_noche: "Cierre",
+};
 
 export const TIMELINE_BLOCK_LABELS: Record<ConfigTimelineBlockId, string> = {
   apertura: "Mañana (Apertura)",
@@ -204,10 +278,11 @@ export const TIMELINE_BLOCK_LABELS: Record<ConfigTimelineBlockId, string> = {
 export const ANCHOR_LABELS: Record<CustomReminderAnchor, string> = {
   fixed: "Hora fija del día",
   taskTime: "Hora de la tarea",
+  groupTime: "Hora del bloque",
   desayunoOpen: "Apertura de Desayuno",
   poolBarOpen: "Apertura Bar Piscina",
   lunchOpen: "Apertura Almuerzo",
-  dinnerOpen: "Apertura Cena (según temporada)",
+  dinnerOpen: "Apertura Cena",
   block_apertura: "Inicio franja Mañana",
   block_servicio_mediodia: "Inicio franja Mediodía",
   block_tarde_revision: "Inicio franja Tarde",
@@ -301,6 +376,22 @@ export function createDefaultHotelOps(): HotelOperationsConfig {
   };
 }
 
+export function createDefaultServiceSchedules(): ServiceSchedulesConfig {
+  return {
+    desayuno: { ...DEFAULT_SERVICE_SCHEDULES.desayuno },
+    poolBar: { ...DEFAULT_SERVICE_SCHEDULES.poolBar },
+    almuerzo: { ...DEFAULT_SERVICE_SCHEDULES.almuerzo },
+    cena: { ...DEFAULT_SERVICE_SCHEDULES.cena },
+    staffBreakfast: { ...DEFAULT_SERVICE_SCHEDULES.staffBreakfast },
+    staffLunch: { ...DEFAULT_SERVICE_SCHEDULES.staffLunch },
+    staffDinner: { ...DEFAULT_SERVICE_SCHEDULES.staffDinner },
+  };
+}
+
+export function createDefaultAlertSettings(): AlertSettingsConfig {
+  return { ...DEFAULT_ALERT_SETTINGS };
+}
+
 export function createDefaultKitchenConfig(): KitchenConfig {
   return {
     version: 1,
@@ -310,7 +401,10 @@ export function createDefaultKitchenConfig(): KitchenConfig {
     customGroups: [],
     groupOverrides: {},
     blockSchedules: {},
+    seasonalEnabled: true,
     serviceTimes: { ...DEFAULT_SERVICE_TIMES },
+    serviceSchedules: createDefaultServiceSchedules(),
+    alertSettings: createDefaultAlertSettings(),
     customAlertRules: [],
     hiddenCameraIds: [],
     cameraOverrides: {},
@@ -715,19 +809,40 @@ export function normalizeKitchenConfig(raw: unknown): KitchenConfig {
       if (!val || typeof val !== "object" || Array.isArray(val)) continue;
       const item = val as Record<string, unknown>;
       const def = DEFAULT_BLOCK_SCHEDULES[blockId];
-      const startTime = sanitizeTimeOrDefault(item["startTime"], def.startTime);
-      const endTime = sanitizeTimeOrDefault(item["endTime"], def.endTime);
-      if (startTime !== endTime) {
-        blockSchedules[blockId] = { startTime, endTime };
+      const rawStart = sanitizeTimeOrDefault(item["startTime"], def.startTime);
+      const rawEnd = sanitizeTimeOrDefault(item["endTime"], def.endTime);
+      const startTime = rawStart === rawEnd ? def.startTime : rawStart;
+      const endTime = rawStart === rawEnd ? def.endTime : rawEnd;
+      const enabled = item["enabled"] !== false;
+      const label =
+        typeof item["label"] === "string" && item["label"].trim()
+          ? item["label"].trim().slice(0, 32)
+          : undefined;
+      if (startTime !== def.startTime || endTime !== def.endTime || !enabled || label !== undefined) {
+        blockSchedules[blockId] = {
+          startTime,
+          endTime,
+          enabled,
+          ...(label !== undefined ? { label } : {}),
+        };
       }
     }
+    const anyEnabled = TIMELINE_BLOCK_IDS.some(
+      (blockId) => blockSchedules[blockId]?.enabled !== false,
+    );
+    if (!anyEnabled) {
+      const prevApertura = blockSchedules.apertura ?? DEFAULT_BLOCK_SCHEDULES.apertura;
+      blockSchedules.apertura = { ...prevApertura, enabled: true };
+    }
   }
+
+  const seasonalEnabled = typeof row["seasonalEnabled"] === "boolean" ? row["seasonalEnabled"] : true;
 
   const rawServices =
     row["serviceTimes"] && typeof row["serviceTimes"] === "object" && !Array.isArray(row["serviceTimes"])
       ? (row["serviceTimes"] as Record<string, unknown>)
       : {};
-  const serviceTimes: ServiceTimeConfig = {
+  const rawLegacyServiceTimes: ServiceTimeConfig = {
     desayunoOpen: sanitizeTimeOrDefault(rawServices["desayunoOpen"], DEFAULT_SERVICE_TIMES.desayunoOpen),
     breakfastMachinesDeadline: sanitizeTimeOrDefault(
       rawServices["breakfastMachinesDeadline"],
@@ -744,6 +859,97 @@ export function normalizeKitchenConfig(raw: unknown): KitchenConfig {
       DEFAULT_SERVICE_TIMES.dinnerInviernoOpen,
     ),
   };
+
+  const rawSchedules =
+    row["serviceSchedules"] && typeof row["serviceSchedules"] === "object" && !Array.isArray(row["serviceSchedules"])
+      ? (row["serviceSchedules"] as Record<string, unknown>)
+      : {};
+
+  const normalizeScheduleEntry = (
+    id: ServiceScheduleId,
+    legacyOpenOverride?: string,
+    legacyWinterOpenOverride?: string,
+  ): ServiceScheduleEntry => {
+    const def = DEFAULT_SERVICE_SCHEDULES[id];
+    const entry =
+      rawSchedules[id] && typeof rawSchedules[id] === "object" && !Array.isArray(rawSchedules[id])
+        ? (rawSchedules[id] as Record<string, unknown>)
+        : {};
+    const parsedOpen = sanitizeOptionalTime(entry["openTime"]);
+    const openTime =
+      parsedOpen && (parsedOpen !== def.openTime || !legacyOpenOverride)
+        ? parsedOpen
+        : legacyOpenOverride && legacyOpenOverride !== def.openTime
+          ? legacyOpenOverride
+          : parsedOpen ?? def.openTime;
+    const closeTime = sanitizeTimeOrDefault(entry["closeTime"], def.closeTime);
+    const hasWinter = def.winterOpenTime !== undefined || entry["winterOpenTime"] !== undefined || legacyWinterOpenOverride !== undefined;
+    if (!hasWinter) {
+      return { openTime, closeTime };
+    }
+    const defWinterOpen = def.winterOpenTime ?? def.openTime;
+    const defWinterClose = def.winterCloseTime ?? def.closeTime;
+    const parsedWinterOpen = sanitizeOptionalTime(entry["winterOpenTime"]);
+    const winterOpenTime =
+      parsedWinterOpen && (parsedWinterOpen !== defWinterOpen || !legacyWinterOpenOverride)
+        ? parsedWinterOpen
+        : legacyWinterOpenOverride && legacyWinterOpenOverride !== defWinterOpen
+          ? legacyWinterOpenOverride
+          : parsedWinterOpen ?? defWinterOpen;
+    const winterCloseTime = sanitizeTimeOrDefault(entry["winterCloseTime"], defWinterClose);
+    return { openTime, closeTime, winterOpenTime, winterCloseTime };
+  };
+
+  const serviceSchedules: ServiceSchedulesConfig = {
+    desayuno: normalizeScheduleEntry("desayuno", rawLegacyServiceTimes.desayunoOpen),
+    poolBar: normalizeScheduleEntry("poolBar", rawLegacyServiceTimes.poolBarOpen),
+    almuerzo: normalizeScheduleEntry("almuerzo", rawLegacyServiceTimes.lunchOpen),
+    cena: normalizeScheduleEntry(
+      "cena",
+      rawLegacyServiceTimes.dinnerVeranoOpen,
+      rawLegacyServiceTimes.dinnerInviernoOpen,
+    ),
+    staffBreakfast: normalizeScheduleEntry("staffBreakfast"),
+    staffLunch: normalizeScheduleEntry("staffLunch"),
+    staffDinner: normalizeScheduleEntry("staffDinner"),
+  };
+
+  const serviceTimes: ServiceTimeConfig = {
+    desayunoOpen: serviceSchedules.desayuno.openTime,
+    breakfastMachinesDeadline: rawLegacyServiceTimes.breakfastMachinesDeadline,
+    poolBarOpen: serviceSchedules.poolBar.openTime,
+    lunchOpen: serviceSchedules.almuerzo.openTime,
+    dinnerVeranoOpen: serviceSchedules.cena.openTime,
+    dinnerInviernoOpen: serviceSchedules.cena.winterOpenTime ?? serviceSchedules.cena.openTime,
+  };
+
+  const rawAlertSettings =
+    row["alertSettings"] && typeof row["alertSettings"] === "object" && !Array.isArray(row["alertSettings"])
+      ? (row["alertSettings"] as Record<string, unknown>)
+      : {};
+  const rawPreLead = Number(rawAlertSettings["servicePreOpeningLeadMinutes"]);
+  const rawMachinesLead = Number(rawAlertSettings["breakfastMachinesLeadMinutes"]);
+  const alertSettings: AlertSettingsConfig = {
+    servicePreOpeningEnabled:
+      typeof rawAlertSettings["servicePreOpeningEnabled"] === "boolean"
+        ? rawAlertSettings["servicePreOpeningEnabled"]
+        : DEFAULT_ALERT_SETTINGS.servicePreOpeningEnabled,
+    servicePreOpeningLeadMinutes:
+      Number.isInteger(rawPreLead) && rawPreLead >= 5 && rawPreLead <= 180
+        ? rawPreLead
+        : DEFAULT_ALERT_SETTINGS.servicePreOpeningLeadMinutes,
+    breakfastMachinesEnabled:
+      typeof rawAlertSettings["breakfastMachinesEnabled"] === "boolean"
+        ? rawAlertSettings["breakfastMachinesEnabled"]
+        : DEFAULT_ALERT_SETTINGS.breakfastMachinesEnabled,
+    breakfastMachinesLeadMinutes:
+      Number.isInteger(rawMachinesLead) && rawMachinesLead >= 15 && rawMachinesLead <= 240
+        ? rawMachinesLead
+        : DEFAULT_ALERT_SETTINGS.breakfastMachinesLeadMinutes,
+  };
+
+  const isValidAlertServiceId = (val: unknown): val is CustomAlertServiceId =>
+    val === "manana" || val === "tarde" || val === "noche" || val === "poolBar";
 
   const customAlertRules: CustomAlertRule[] = [];
   const seenRuleIds = new Set<string>();
@@ -773,6 +979,10 @@ export function normalizeKitchenConfig(raw: unknown): KitchenConfig {
       const taskKey = typeof item["taskKey"] === "string" && item["taskKey"].trim() ? item["taskKey"].trim() : undefined;
       const taskTitle =
         typeof item["taskTitle"] === "string" && item["taskTitle"].trim() ? item["taskTitle"].trim() : undefined;
+      const groupId = typeof item["groupId"] === "string" && item["groupId"].trim() ? item["groupId"].trim() : undefined;
+      const groupTitle =
+        typeof item["groupTitle"] === "string" && item["groupTitle"].trim() ? item["groupTitle"].trim() : undefined;
+      const serviceId = isValidAlertServiceId(item["serviceId"]) ? item["serviceId"] : undefined;
 
       customAlertRules.push({
         id,
@@ -788,6 +998,9 @@ export function normalizeKitchenConfig(raw: unknown): KitchenConfig {
         weekdays,
         ...(taskKey ? { taskKey } : {}),
         ...(taskTitle ? { taskTitle } : {}),
+        ...(groupId ? { groupId } : {}),
+        ...(groupTitle ? { groupTitle } : {}),
+        ...(serviceId ? { serviceId } : {}),
       });
     }
   }
@@ -859,7 +1072,10 @@ export function normalizeKitchenConfig(raw: unknown): KitchenConfig {
     customGroups,
     groupOverrides,
     blockSchedules,
+    seasonalEnabled,
     serviceTimes,
+    serviceSchedules,
+    alertSettings,
     customAlertRules,
     hiddenCameraIds,
     cameraOverrides,
@@ -897,6 +1113,13 @@ export function resolveChecklistGroups<T extends ResolvableChecklistGroup>(
   const effective = config ?? createDefaultKitchenConfig();
   const hiddenSet = new Set(effective.hiddenTaskKeys);
 
+  const machinesDeadline = sanitizeTimeOrDefault(
+    effective.serviceTimes?.breakfastMachinesDeadline,
+    DEFAULT_SERVICE_TIMES.breakfastMachinesDeadline,
+  );
+  const hasCustomMachinesDeadline =
+    machinesDeadline !== DEFAULT_SERVICE_TIMES.breakfastMachinesDeadline;
+
   const buckets: Array<{
     base: T;
     items: string[];
@@ -905,12 +1128,19 @@ export function resolveChecklistGroups<T extends ResolvableChecklistGroup>(
     itemTimes: Array<string | undefined>;
   }> = baseGroups.map((group) => {
     const gOverride = effective.groupOverrides[group.id];
+    const defaultTitle =
+      group.id === "checkDesayunoMaquinas" && hasCustomMachinesDeadline
+        ? group.title.replace("11:30", machinesDeadline)
+        : group.title;
+    const defaultScheduledTime =
+      group.id === "checkDesayunoMaquinas" ? machinesDeadline : group.scheduledTime;
+    const scheduledTime = gOverride?.scheduledTime ?? defaultScheduledTime;
     return {
       base: {
         ...group,
-        title: gOverride?.title ?? group.title,
+        title: gOverride?.title ?? defaultTitle,
         shift: gOverride?.shift ?? group.shift,
-        ...(gOverride?.scheduledTime ? { scheduledTime: gOverride.scheduledTime } : {}),
+        ...(scheduledTime ? { scheduledTime } : {}),
       } as T,
       items: [],
       itemKeys: [],
@@ -948,7 +1178,11 @@ export function resolveChecklistGroups<T extends ResolvableChecklistGroup>(
       if (hiddenSet.has(key)) return;
 
       const tOverride = effective.taskOverrides[key];
-      const title = tOverride?.title ?? rawTitle;
+      const baseTitle =
+        group.id === "checkDesayunoMaquinas" && hasCustomMachinesDeadline
+          ? rawTitle.replace("11:30", machinesDeadline)
+          : rawTitle;
+      const title = tOverride?.title ?? baseTitle;
       const targetGroupId =
         tOverride?.targetGroupId && bucketById.has(tOverride.targetGroupId)
           ? tOverride.targetGroupId
@@ -1044,20 +1278,199 @@ export function resolveCameras<T extends ResolvableCameraSpec>(
   return resolved;
 }
 
-/** Resolves a block's effective [startTime, endTime] schedule from defaults + overrides. */
+/** Resolves a block's effective `[startTime, endTime]`, enabled state, and display label. */
 export function getEffectiveBlockSchedule(
   blockId: ConfigTimelineBlockId,
   config?: KitchenConfig,
-): BlockScheduleOverride {
+): EffectiveBlockSchedule {
   const def = DEFAULT_BLOCK_SCHEDULES[blockId];
+  const defaultLabel = TIMELINE_BLOCK_SHORT_LABELS[blockId];
   const ov = config?.blockSchedules[blockId];
-  if (!ov) return def;
+  if (!ov) {
+    return {
+      startTime: def.startTime,
+      endTime: def.endTime,
+      enabled: def.enabled !== false,
+      label: defaultLabel,
+    };
+  }
   const startMin = parseHHMMToMinutes(ov.startTime);
   const endMin = parseHHMMToMinutes(ov.endTime);
-  if (startMin === null || endMin === null || startMin === endMin) return def;
+  const validRange = startMin !== null && endMin !== null && startMin !== endMin;
   return {
-    startTime: formatMinutesAsHHMM(startMin),
-    endTime: formatMinutesAsHHMM(endMin),
+    startTime: validRange ? formatMinutesAsHHMM(startMin) : def.startTime,
+    endTime: validRange ? formatMinutesAsHHMM(endMin) : def.endTime,
+    enabled: ov.enabled !== false,
+    label: ov.label?.trim() || defaultLabel,
+  };
+}
+
+/** Returns enabled timeline block IDs in canonical display order (always at least 1). */
+export function getEnabledBlockIds(config?: KitchenConfig): ConfigTimelineBlockId[] {
+  const enabled = TIMELINE_BLOCK_IDS.filter(
+    (blockId) => getEffectiveBlockSchedule(blockId, config).enabled,
+  );
+  return enabled.length > 0 ? enabled : ["apertura"];
+}
+
+/** Updates a service schedule entry and mirrors its opening time to legacy `serviceTimes`. */
+export function updateServiceSchedule(
+  config: KitchenConfig,
+  serviceId: ServiceScheduleId,
+  patch: Partial<ServiceScheduleEntry>,
+): KitchenConfig {
+  const baseSchedules = config.serviceSchedules ?? createDefaultServiceSchedules();
+  const prevEntry = baseSchedules[serviceId] ?? DEFAULT_SERVICE_SCHEDULES[serviceId];
+  const nextEntry: ServiceScheduleEntry = {
+    ...prevEntry,
+    ...patch,
+  };
+  const nextServiceSchedules: ServiceSchedulesConfig = {
+    ...baseSchedules,
+    [serviceId]: nextEntry,
+  };
+
+  const nextServiceTimes: ServiceTimeConfig = {
+    ...(config.serviceTimes ?? DEFAULT_SERVICE_TIMES),
+  };
+  if (serviceId === "desayuno") nextServiceTimes.desayunoOpen = nextEntry.openTime;
+  if (serviceId === "poolBar") nextServiceTimes.poolBarOpen = nextEntry.openTime;
+  if (serviceId === "almuerzo") nextServiceTimes.lunchOpen = nextEntry.openTime;
+  if (serviceId === "cena") {
+    nextServiceTimes.dinnerVeranoOpen = nextEntry.openTime;
+    nextServiceTimes.dinnerInviernoOpen = nextEntry.winterOpenTime ?? nextEntry.openTime;
+  }
+
+  return {
+    ...config,
+    serviceSchedules: nextServiceSchedules,
+    serviceTimes: nextServiceTimes,
+  };
+}
+
+export interface ResolvedServiceHours {
+  openTime: string;
+  closeTime: string;
+  hasSeasonalDiff: boolean;
+  veranoRange: string;
+  inviernoRange: string;
+  activeRange: string;
+}
+
+/** Resolves a service's effective opening/closing range respecting seasonal toggle and legacy overrides. */
+export function getActiveServiceSchedule(
+  serviceId: ServiceScheduleId,
+  config?: KitchenConfig,
+  season: "verano" | "invierno" = "verano",
+): ResolvedServiceHours {
+  const def = DEFAULT_SERVICE_SCHEDULES[serviceId];
+  const entry = config?.serviceSchedules?.[serviceId] ?? def;
+  const legacy = config?.serviceTimes;
+
+  let veranoOpen = entry.openTime;
+  let inviernoOpen = entry.winterOpenTime ?? entry.openTime;
+  if (legacy) {
+    if (serviceId === "desayuno" && veranoOpen === def.openTime && legacy.desayunoOpen !== DEFAULT_SERVICE_TIMES.desayunoOpen) {
+      veranoOpen = legacy.desayunoOpen;
+      inviernoOpen = legacy.desayunoOpen;
+    } else if (serviceId === "poolBar" && veranoOpen === def.openTime && legacy.poolBarOpen !== DEFAULT_SERVICE_TIMES.poolBarOpen) {
+      veranoOpen = legacy.poolBarOpen;
+      inviernoOpen = legacy.poolBarOpen;
+    } else if (serviceId === "almuerzo" && veranoOpen === def.openTime && legacy.lunchOpen !== DEFAULT_SERVICE_TIMES.lunchOpen) {
+      veranoOpen = legacy.lunchOpen;
+      inviernoOpen = entry.winterOpenTime ?? legacy.lunchOpen;
+    } else if (serviceId === "cena") {
+      if (veranoOpen === def.openTime && legacy.dinnerVeranoOpen !== DEFAULT_SERVICE_TIMES.dinnerVeranoOpen) {
+        veranoOpen = legacy.dinnerVeranoOpen;
+      }
+      if (
+        inviernoOpen === (def.winterOpenTime ?? def.openTime) &&
+        legacy.dinnerInviernoOpen !== DEFAULT_SERVICE_TIMES.dinnerInviernoOpen
+      ) {
+        inviernoOpen = legacy.dinnerInviernoOpen;
+      }
+    }
+  }
+
+  const veranoClose = entry.closeTime;
+  const inviernoClose = entry.winterCloseTime ?? entry.closeTime;
+  const seasonalEnabled = config?.seasonalEnabled !== false;
+
+  const veranoRange = `${veranoOpen} a ${veranoClose}`;
+  const inviernoRange = `${inviernoOpen} a ${inviernoClose}`;
+  const hasSeasonalDiff = seasonalEnabled && (veranoOpen !== inviernoOpen || veranoClose !== inviernoClose);
+
+  const activeOpen = seasonalEnabled && season === "invierno" ? inviernoOpen : veranoOpen;
+  const activeClose = seasonalEnabled && season === "invierno" ? inviernoClose : veranoClose;
+
+  return {
+    openTime: activeOpen,
+    closeTime: activeClose,
+    hasSeasonalDiff,
+    veranoRange,
+    inviernoRange,
+    activeRange: `${activeOpen} a ${activeClose}`,
+  };
+}
+
+/** Resolves the configured scheduled time for a checklist group, if any. */
+export function getGroupScheduledTime(
+  groupId: string,
+  config?: KitchenConfig,
+): string | undefined {
+  if (!config || !groupId) return undefined;
+  const overrideTime = sanitizeOptionalTime(config.groupOverrides[groupId]?.scheduledTime);
+  if (overrideTime) return overrideTime;
+  const customGroup = config.customGroups.find((g) => g.id === groupId);
+  const customTime = sanitizeOptionalTime(customGroup?.scheduledTime);
+  if (customTime) return customTime;
+  if (groupId === "checkDesayunoMaquinas") {
+    return sanitizeOptionalTime(config.serviceTimes?.breakfastMachinesDeadline);
+  }
+  return undefined;
+}
+
+/** Checks whether a service's opening hour falls inside its assigned timeline shift block. */
+export function validateServiceWithinBlock(
+  serviceId: ServiceScheduleId,
+  blockId: ConfigTimelineBlockId | "none",
+  config?: KitchenConfig,
+  season: "verano" | "invierno" = "verano",
+): {
+  isInside: boolean;
+  serviceOpenTime: string;
+  blockWindow: string;
+  blockLabel: string;
+  blockEnabled: boolean;
+} {
+  const svc = getActiveServiceSchedule(serviceId, config, season);
+  if (blockId === "none") {
+    return {
+      isInside: true,
+      serviceOpenTime: svc.openTime,
+      blockWindow: "",
+      blockLabel: "Solo en Zonas",
+      blockEnabled: true,
+    };
+  }
+  const block = getEffectiveBlockSchedule(blockId, config);
+  const blockWindow = formatBlockTimeWindow(block.startTime, block.endTime);
+  const openMin = parseHHMMToMinutes(svc.openTime);
+  const startMin = parseHHMMToMinutes(block.startTime);
+  const endMin = parseHHMMToMinutes(block.endTime);
+  const isInside =
+    block.enabled &&
+    openMin !== null &&
+    startMin !== null &&
+    endMin !== null &&
+    isMinutesInBlockRange(openMin, startMin, endMin);
+
+  return {
+    isInside,
+    serviceOpenTime: svc.openTime,
+    blockWindow,
+    blockLabel: block.label,
+    blockEnabled: block.enabled,
   };
 }
 
@@ -1072,36 +1485,55 @@ export function resolveAlertRuleTriggerMinutes(
     case "fixed":
       return parseHHMMToMinutes(rule.fixedTime);
     case "taskTime": {
-      const taskTime = rule.taskKey ? getTaskScheduledTime(rule.taskKey, config) : undefined;
-      baseMinutes = parseHHMMToMinutes(taskTime ?? rule.fixedTime);
+      if (!rule.taskKey) return null;
+      const taskTime = getTaskScheduledTime(rule.taskKey, config);
+      if (!taskTime) return null;
+      baseMinutes = parseHHMMToMinutes(taskTime);
+      break;
+    }
+    case "groupTime": {
+      if (!rule.groupId) return null;
+      const groupTime = getGroupScheduledTime(rule.groupId, config);
+      if (!groupTime) return null;
+      baseMinutes = parseHHMMToMinutes(groupTime);
       break;
     }
     case "desayunoOpen":
-      baseMinutes = parseHHMMToMinutes(config.serviceTimes.desayunoOpen);
+      baseMinutes = parseHHMMToMinutes(getActiveServiceSchedule("desayuno", config, season).openTime);
       break;
     case "poolBarOpen":
-      baseMinutes = parseHHMMToMinutes(config.serviceTimes.poolBarOpen);
+      baseMinutes = parseHHMMToMinutes(getActiveServiceSchedule("poolBar", config, season).openTime);
       break;
     case "lunchOpen":
-      baseMinutes = parseHHMMToMinutes(config.serviceTimes.lunchOpen);
+      baseMinutes = parseHHMMToMinutes(getActiveServiceSchedule("almuerzo", config, season).openTime);
       break;
     case "dinnerOpen":
-      baseMinutes = parseHHMMToMinutes(
-        season === "verano" ? config.serviceTimes.dinnerVeranoOpen : config.serviceTimes.dinnerInviernoOpen,
-      );
+      baseMinutes = parseHHMMToMinutes(getActiveServiceSchedule("cena", config, season).openTime);
       break;
-    case "block_apertura":
-      baseMinutes = parseHHMMToMinutes(getEffectiveBlockSchedule("apertura", config).startTime);
+    case "block_apertura": {
+      const sched = getEffectiveBlockSchedule("apertura", config);
+      if (!sched.enabled) return null;
+      baseMinutes = parseHHMMToMinutes(sched.startTime);
       break;
-    case "block_servicio_mediodia":
-      baseMinutes = parseHHMMToMinutes(getEffectiveBlockSchedule("servicio_mediodia", config).startTime);
+    }
+    case "block_servicio_mediodia": {
+      const sched = getEffectiveBlockSchedule("servicio_mediodia", config);
+      if (!sched.enabled) return null;
+      baseMinutes = parseHHMMToMinutes(sched.startTime);
       break;
-    case "block_tarde_revision":
-      baseMinutes = parseHHMMToMinutes(getEffectiveBlockSchedule("tarde_revision", config).startTime);
+    }
+    case "block_tarde_revision": {
+      const sched = getEffectiveBlockSchedule("tarde_revision", config);
+      if (!sched.enabled) return null;
+      baseMinutes = parseHHMMToMinutes(sched.startTime);
       break;
-    case "block_cierre_noche":
-      baseMinutes = parseHHMMToMinutes(getEffectiveBlockSchedule("cierre_noche", config).startTime);
+    }
+    case "block_cierre_noche": {
+      const sched = getEffectiveBlockSchedule("cierre_noche", config);
+      if (!sched.enabled) return null;
+      baseMinutes = parseHHMMToMinutes(sched.startTime);
       break;
+    }
   }
   if (baseMinutes === null) return null;
   return (((baseMinutes + rule.offsetMinutes) % 1440) + 1440) % 1440;
