@@ -44,6 +44,7 @@ export type ReminderTargetShift = ShiftId | "cualquiera";
 export type ReminderActionTarget =
   | "incident"
   | "manana"
+  | "mediodia"
   | "tarde"
   | "cierre"
   | "calidad"

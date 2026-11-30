@@ -55,8 +55,17 @@ export function parseCameraBoundInput(raw: string): number | null {
 export function groupShiftToAlertTarget(
   shift: ConfigGroupShift,
   isPeriodic = false,
+  blockIds?: ReadonlyArray<ConfigTimelineBlockId>,
 ): ConfigAlertTarget {
   if (isPeriodic) return "periodicas";
+  if (shift === "personal") return "personal";
+  if (blockIds && blockIds.length > 0) {
+    if (blockIds.length === 1 && blockIds[0] === "servicio_mediodia") return "mediodia";
+    if (blockIds[0] === "apertura") return "manana";
+    if (blockIds[0] === "cierre_noche") return "cierre";
+    if (blockIds[0] === "servicio_mediodia") return "mediodia";
+    return "tarde";
+  }
   return shift;
 }
 

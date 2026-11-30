@@ -24,6 +24,7 @@ export type ConfigAlertPriority = "critical" | "warning" | "info";
 export type ConfigAlertTarget =
   | "incident"
   | "manana"
+  | "mediodia"
   | "tarde"
   | "cierre"
   | "calidad"
@@ -292,6 +293,7 @@ export const ANCHOR_LABELS: Record<CustomReminderAnchor, string> = {
 export const ALERT_TARGET_LABELS: Record<ConfigAlertTarget, string> = {
   calidad: "Calidad y Bufets",
   manana: "Mañana",
+  mediodia: "Mediodía",
   tarde: "Tarde",
   cierre: "Cierre",
   freidoras: "Freidoras",
@@ -301,6 +303,18 @@ export const ALERT_TARGET_LABELS: Record<ConfigAlertTarget, string> = {
   control: "Control y Firmas",
   incident: "Incidencia",
 };
+
+/** Derives the legacy sign-off shift (`ConfigGroupShift`) from assigned timeline block IDs. */
+export function deriveGroupShiftFromBlockIds(
+  blockIds: ReadonlyArray<ConfigTimelineBlockId>,
+  fallback: ConfigGroupShift = "manana",
+): ConfigGroupShift {
+  const first = blockIds[0];
+  if (!first) return fallback;
+  if (first === "apertura") return "manana";
+  if (first === "servicio_mediodia" || first === "tarde_revision") return "tarde";
+  return "cierre";
+}
 
 export const DEFAULT_QUALITY_SERVICES: Record<ConfigQualityServiceId, QualityServiceConfig> = {
   manana: {

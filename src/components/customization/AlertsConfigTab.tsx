@@ -32,6 +32,7 @@ import {
   type CustomReminderAnchor,
   type KitchenConfig,
 } from "@/lib/kitchen-config";
+import { resolveTimelineBlocks } from "@/lib/timeline-blocks";
 import {
   OFFSET_PRESETS,
   PRIORITY_OPTIONS,
@@ -113,11 +114,33 @@ export function AlertsConfigTab({
   const [weekdays, setWeekdays] = useState<number[]>([]);
   const [showTemplates, setShowTemplates] = useState(false);
 
+  const resolvedBlocks = useMemo(
+    () => resolveTimelineBlocks(config, resolvedGroups),
+    [config, resolvedGroups],
+  );
+
+  const groupBlockIdsMap = useMemo(() => {
+    const map = new Map<string, ConfigTimelineBlockId[]>();
+    for (const block of resolvedBlocks) {
+      if (block.enabled === false) continue;
+      for (const gid of block.groupIds) {
+        const list = map.get(gid) ?? [];
+        list.push(block.id);
+        map.set(gid, list);
+      }
+    }
+    return map;
+  }, [resolvedBlocks]);
+
   const taskChoices = useMemo<TaskChoice[]>(() => {
     const list: TaskChoice[] = [];
     for (const group of resolvedGroups) {
       const periodic = isPeriodicGroupId(group.id);
-      const area = groupShiftToAlertTarget(group.shift, periodic);
+      const area = groupShiftToAlertTarget(
+        group.shift,
+        periodic,
+        groupBlockIdsMap.get(group.id),
+      );
       group.items.forEach((itemTitle, idx) => {
         const key = getGroupItemKey(group, idx);
         const scheduledTime = group.itemTimes?.[idx] ?? getTaskScheduledTime(key, config);
@@ -131,7 +154,7 @@ export function AlertsConfigTab({
       });
     }
     return list;
-  }, [config, resolvedGroups]);
+  }, [config, groupBlockIdsMap, resolvedGroups]);
 
   const groupChoices = useMemo<GroupChoice[]>(
     () =>
@@ -142,11 +165,15 @@ export function AlertsConfigTab({
           return {
             id: group.id,
             title: group.title,
-            targetArea: groupShiftToAlertTarget(group.shift, periodic),
+            targetArea: groupShiftToAlertTarget(
+              group.shift,
+              periodic,
+              groupBlockIdsMap.get(group.id),
+            ),
             scheduledTime: group.scheduledTime ?? getGroupScheduledTime(group.id, config),
           };
         }),
-    [config, resolvedGroups],
+    [config, groupBlockIdsMap, resolvedGroups],
   );
 
   const serviceChoices = useMemo<ServiceChoice[]>(() => {

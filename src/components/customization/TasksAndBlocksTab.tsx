@@ -21,6 +21,7 @@ import {
   ANCHOR_LABELS,
   TIMELINE_BLOCK_IDS,
   cadenceToPeriodicGroupId,
+  deriveGroupShiftFromBlockIds,
   formatMinutesAsHHMM,
   getEffectiveBlockSchedule,
   getTaskScheduledTime,
@@ -34,10 +35,13 @@ import {
   type KitchenConfig,
   type TaskCadenceKind,
 } from "@/lib/kitchen-config";
-import type { TimelineBlock } from "@/lib/timeline-blocks";
 import {
-  DEFAULT_SHIFT_BLOCKS,
-  SHIFT_OPTIONS,
+  getEnabledTimelineBlocks,
+  getGroupsForTimelineBlock,
+  getUnassignedDailyGroups,
+  type TimelineBlock,
+} from "@/lib/timeline-blocks";
+import {
   buildCompactSlugId,
   groupShiftToAlertTarget,
 } from "./shared";
@@ -50,15 +54,7 @@ interface TasksAndBlocksTabProps {
   onChange: (next: KitchenConfig) => void;
 }
 
-type AreaFilterId = ConfigGroupShift | "periodicas";
-
-const AREA_FILTERS: Array<{ id: AreaFilterId; label: string }> = [
-  { id: "manana", label: "Mañana" },
-  { id: "tarde", label: "Tarde" },
-  { id: "cierre", label: "Cierre" },
-  { id: "personal", label: "Personal" },
-  { id: "periodicas", label: "Periódicas" },
-];
+type AreaFilterId = ConfigTimelineBlockId | "personal" | "periodicas" | "solo_zonas";
 
 const QUICK_TASK_OFFSET_PRESETS = [
   { label: "En punto", value: 0 },
@@ -87,7 +83,13 @@ export function TasksAndBlocksTab({
   season,
   onChange,
 }: TasksAndBlocksTabProps) {
-  const [areaFilter, setAreaFilter] = useState<AreaFilterId>("manana");
+  const enabledBlocks = useMemo(
+    () => getEnabledTimelineBlocks(resolvedBlocks),
+    [resolvedBlocks],
+  );
+  const [areaFilter, setAreaFilter] = useState<AreaFilterId>(
+    () => enabledBlocks[0]?.id ?? "apertura",
+  );
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
   const [configGroupId, setConfigGroupId] = useState<string | null>(null);
   const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
@@ -96,8 +98,10 @@ export function TasksAndBlocksTab({
   // Create new block form state
   const [showNewBlock, setShowNewBlock] = useState(false);
   const [newBlockTitle, setNewBlockTitle] = useState("");
-  const [newBlockShift, setNewBlockShift] = useState<ConfigGroupShift>("manana");
-  const [newBlockIds, setNewBlockIds] = useState<ConfigTimelineBlockId[]>(["apertura"]);
+  const [newBlockIsPersonal, setNewBlockIsPersonal] = useState(false);
+  const [newBlockIds, setNewBlockIds] = useState<ConfigTimelineBlockId[]>(() => [
+    enabledBlocks[0]?.id ?? "apertura",
+  ]);
   const [newBlockTime, setNewBlockTime] = useState("");
 
   // Block rename draft
@@ -131,14 +135,37 @@ export function TasksAndBlocksTab({
     () => resolvedGroups.filter((g) => isPeriodicGroupId(g.id)),
     [resolvedGroups],
   );
-
-  const visibleGroups = useMemo(
-    () =>
-      areaFilter === "periodicas"
-        ? periodicGroups
-        : dailyGroups.filter((g) => g.shift === areaFilter),
-    [areaFilter, dailyGroups, periodicGroups],
+  const unassignedDailyGroups = useMemo(
+    () => getUnassignedDailyGroups(resolvedGroups, resolvedBlocks),
+    [resolvedGroups, resolvedBlocks],
   );
+
+  const areaFilterOptions = useMemo(() => {
+    const items: Array<{ id: AreaFilterId; label: string; hint?: string }> = enabledBlocks.map(
+      (block) => ({
+        id: block.id,
+        label: block.shortLabel,
+        hint: block.timeWindow,
+      }),
+    );
+    items.push({ id: "personal", label: "Personal" });
+    items.push({ id: "periodicas", label: "Periódicas" });
+    if (unassignedDailyGroups.length > 0) {
+      items.push({ id: "solo_zonas", label: "Solo en Zonas" });
+    }
+    return items;
+  }, [enabledBlocks, unassignedDailyGroups.length]);
+
+  const activeFilter: AreaFilterId = areaFilterOptions.some((f) => f.id === areaFilter)
+    ? areaFilter
+    : (enabledBlocks[0]?.id ?? "apertura");
+
+  const visibleGroups = useMemo(() => {
+    if (activeFilter === "periodicas") return periodicGroups;
+    if (activeFilter === "personal") return dailyGroups.filter((g) => g.shift === "personal");
+    if (activeFilter === "solo_zonas") return unassignedDailyGroups;
+    return getGroupsForTimelineBlock(activeFilter, resolvedGroups, resolvedBlocks);
+  }, [activeFilter, dailyGroups, periodicGroups, resolvedBlocks, resolvedGroups, unassignedDailyGroups]);
 
   const alertByTaskKey = useMemo(() => {
     const map = new Map<string, CustomAlertRule>();
@@ -167,23 +194,35 @@ export function TasksAndBlocksTab({
       });
     }
     return items.filter((item) =>
-      areaFilter === "periodicas" ? item.isPeriodic : !item.isPeriodic,
+      activeFilter === "periodicas" ? item.isPeriodic : !item.isPeriodic,
     );
-  }, [areaFilter, config.groupOverrides, config.hiddenTaskKeys, config.taskOverrides]);
+  }, [activeFilter, config.groupOverrides, config.hiddenTaskKeys, config.taskOverrides]);
 
   const getGroupEffectiveBlockIds = (group: ChecklistGroup): ConfigTimelineBlockId[] => {
     const ov = config.groupOverrides[group.id];
     if (ov?.blockIds !== undefined) return ov.blockIds;
     const customGrp = config.customGroups.find((cg) => cg.id === group.id);
     if (customGrp) return customGrp.blockIds;
-    return resolvedBlocks.filter((b) => b.groupIds.includes(group.id)).map((b) => b.id);
+    return resolvedBlocks
+      .filter((b) => b.enabled !== false && b.groupIds.includes(group.id))
+      .map((b) => b.id);
   };
 
   const handleOpenNewBlock = () => {
-    const defaultShift: ConfigGroupShift = areaFilter === "periodicas" ? "manana" : areaFilter;
     setNewBlockTitle("");
-    setNewBlockShift(defaultShift);
-    setNewBlockIds(DEFAULT_SHIFT_BLOCKS[defaultShift]);
+    if (activeFilter === "personal") {
+      setNewBlockIsPersonal(true);
+      setNewBlockIds([]);
+    } else if (activeFilter === "solo_zonas") {
+      setNewBlockIsPersonal(false);
+      setNewBlockIds([]);
+    } else if (activeFilter !== "periodicas") {
+      setNewBlockIsPersonal(false);
+      setNewBlockIds([activeFilter]);
+    } else {
+      setNewBlockIsPersonal(false);
+      setNewBlockIds([enabledBlocks[0]?.id ?? "apertura"]);
+    }
     setNewBlockTime("");
     setShowNewBlock((v) => !v);
   };
@@ -192,19 +231,25 @@ export function TasksAndBlocksTab({
     e.preventDefault();
     const cleanTitle = newBlockTitle.trim();
     if (!cleanTitle) return;
+    const targetBlockIds: ConfigTimelineBlockId[] = newBlockIsPersonal ? [] : newBlockIds;
+    const derivedShift: ConfigGroupShift = newBlockIsPersonal
+      ? "personal"
+      : deriveGroupShiftFromBlockIds(targetBlockIds, "manana");
     const id = buildCompactSlugId("custom_grp:", cleanTitle);
     const newGroup: CustomChecklistGroupDefinition = {
       id,
       title: cleanTitle,
-      shift: newBlockShift,
-      blockIds: newBlockIds,
+      shift: derivedShift,
+      blockIds: targetBlockIds,
       ...(newBlockTime.trim() ? { scheduledTime: newBlockTime.trim() } : {}),
     };
     onChange({
       ...config,
       customGroups: [...config.customGroups, newGroup],
     });
-    setAreaFilter(newBlockShift);
+    setAreaFilter(
+      newBlockIsPersonal ? "personal" : (targetBlockIds[0] ?? "solo_zonas"),
+    );
     setExpandedGroupId(id);
     setConfigGroupId(null);
     setNewTaskTitle("");
@@ -292,16 +337,26 @@ export function TasksAndBlocksTab({
     });
   };
 
-  const handleGroupShiftChange = (groupId: string, nextShift: ConfigGroupShift) => {
+  const updateGroupAssignment = (
+    groupId: string,
+    nextShift: ConfigGroupShift,
+    nextBlockIds: ConfigTimelineBlockId[],
+  ) => {
     const current = config.groupOverrides[groupId] ?? {};
+    const nextCustomGroups = groupId.startsWith("custom_grp:")
+      ? config.customGroups.map((cg) =>
+          cg.id === groupId ? { ...cg, shift: nextShift, blockIds: nextBlockIds } : cg,
+        )
+      : config.customGroups;
     onChange({
       ...config,
+      customGroups: nextCustomGroups,
       groupOverrides: {
         ...config.groupOverrides,
         [groupId]: {
           ...current,
           shift: nextShift,
-          blockIds: DEFAULT_SHIFT_BLOCKS[nextShift],
+          blockIds: nextBlockIds,
         },
       },
     });
@@ -312,17 +367,30 @@ export function TasksAndBlocksTab({
     const nextIds = currentIds.includes(blockId)
       ? currentIds.filter((b) => b !== blockId)
       : [...currentIds, blockId];
-    const current = config.groupOverrides[group.id] ?? {};
-    onChange({
-      ...config,
-      groupOverrides: {
-        ...config.groupOverrides,
-        [group.id]: {
-          ...current,
-          blockIds: nextIds,
-        },
-      },
-    });
+    const nextShift: ConfigGroupShift =
+      group.shift === "personal"
+        ? nextIds.length > 0
+          ? deriveGroupShiftFromBlockIds(nextIds, "manana")
+          : "personal"
+        : nextIds.length > 0
+          ? deriveGroupShiftFromBlockIds(nextIds, group.shift)
+          : group.shift;
+    updateGroupAssignment(group.id, nextShift, nextIds);
+  };
+
+  const handleToggleGroupPersonal = (group: ChecklistGroup) => {
+    if (group.shift === "personal") {
+      const currentIds = getGroupEffectiveBlockIds(group);
+      const fallbackIds: ConfigTimelineBlockId[] =
+        currentIds.length > 0 ? currentIds : [enabledBlocks[0]?.id ?? "apertura"];
+      updateGroupAssignment(
+        group.id,
+        deriveGroupShiftFromBlockIds(fallbackIds, "manana"),
+        fallbackIds,
+      );
+      return;
+    }
+    updateGroupAssignment(group.id, "personal", []);
   };
 
   const handleDeleteCustomGroup = (groupId: string) => {
@@ -396,7 +464,11 @@ export function TasksAndBlocksTab({
         fixedTime: ruleTime,
         offsetMinutes: 0,
         windowDurationMinutes: 45,
-        targetArea: groupShiftToAlertTarget(group.shift, periodic),
+        targetArea: groupShiftToAlertTarget(
+          group.shift,
+          periodic,
+          getGroupEffectiveBlockIds(group),
+        ),
         priority: "warning",
         weekdays: [],
         taskKey: id,
@@ -554,7 +626,11 @@ export function TasksAndBlocksTab({
       fixedTime: taskAlertFixedTime || "09:00",
       offsetMinutes: anchor === "fixed" ? 0 : taskAlertOffset,
       windowDurationMinutes: existing?.windowDurationMinutes ?? 45,
-      targetArea: groupShiftToAlertTarget(group.shift, periodic),
+      targetArea: groupShiftToAlertTarget(
+        group.shift,
+        periodic,
+        getGroupEffectiveBlockIds(group),
+      ),
       priority: existing?.priority ?? "warning",
       weekdays: existing?.weekdays ?? [],
       taskKey: key,
@@ -571,7 +647,18 @@ export function TasksAndBlocksTab({
   };
 
   const moveTargetGroups =
-    areaFilter === "periodicas" ? periodicGroups : dailyGroups;
+    activeFilter === "periodicas" ? periodicGroups : dailyGroups;
+
+  const formatMoveGroupOptionLabel = (pg: ChecklistGroup): string => {
+    if (isPeriodicGroupId(pg.id)) return pg.title;
+    if (pg.shift === "personal") return `${pg.title} (Personal)`;
+    const labels = enabledBlocks
+      .filter((b) => b.groupIds.includes(pg.id))
+      .map((b) => b.shortLabel);
+    return labels.length > 0 ? `${pg.title} (${labels.join(", ")})` : `${pg.title} (Solo Zonas)`;
+  };
+
+  const activeBlockMeta = enabledBlocks.find((b) => b.id === activeFilter);
 
   return (
     <div className="space-y-3">
@@ -579,10 +666,11 @@ export function TasksAndBlocksTab({
       <section className="appcc-card space-y-2.5 rounded-[22px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1.5">
-            {AREA_FILTERS.map((f) => (
+            {areaFilterOptions.map((f) => (
               <button
                 key={f.id}
                 type="button"
+                title={f.hint}
                 onClick={() => {
                   setAreaFilter(f.id);
                   setExpandedGroupId(null);
@@ -590,7 +678,7 @@ export function TasksAndBlocksTab({
                   setShowNewBlock(false);
                 }}
                 className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition-colors ${
-                  areaFilter === f.id
+                  activeFilter === f.id
                     ? "bg-primary text-primary-foreground shadow-2xs"
                     : "bg-secondary text-secondary-foreground hover:bg-accent"
                 }`}
@@ -600,7 +688,7 @@ export function TasksAndBlocksTab({
             ))}
           </div>
 
-          {areaFilter !== "periodicas" && (
+          {activeFilter !== "periodicas" && (
             <button
               type="button"
               onClick={handleOpenNewBlock}
@@ -613,7 +701,7 @@ export function TasksAndBlocksTab({
         </div>
 
         {/* Formulario inline "+ Nuevo bloque" */}
-        {showNewBlock && areaFilter !== "periodicas" && (
+        {showNewBlock && activeFilter !== "periodicas" && (
           <form
             onSubmit={handleCreateBlock}
             className="space-y-2.5 rounded-2xl border border-primary/30 bg-primary/5 p-3"
@@ -626,7 +714,7 @@ export function TasksAndBlocksTab({
                 type="text"
                 value={newBlockTitle}
                 onChange={(e) => setNewBlockTitle(e.target.value)}
-                placeholder="Ej: Pastelería / Bar Piscina / Pre-servicio Cena"
+                placeholder="Ej: Pase Mediodía / Bar Piscina / Pre-servicio"
                 className="appcc-input text-xs"
                 required
               />
@@ -642,61 +730,60 @@ export function TasksAndBlocksTab({
               </label>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div className="space-y-1">
-                <span className="block text-[11px] font-bold text-muted-foreground">Turno:</span>
-                <div className="grid grid-cols-4 gap-1">
-                  {SHIFT_OPTIONS.map((opt) => (
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold text-muted-foreground">
+                Turno(s) donde aparece:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {enabledBlocks.map((block) => {
+                  const active = !newBlockIsPersonal && newBlockIds.includes(block.id);
+                  return (
                     <button
-                      key={opt.id}
+                      key={block.id}
                       type="button"
                       onClick={() => {
-                        setNewBlockShift(opt.id);
-                        setNewBlockIds(DEFAULT_SHIFT_BLOCKS[opt.id]);
+                        setNewBlockIsPersonal(false);
+                        setNewBlockIds((prev) =>
+                          prev.includes(block.id)
+                            ? prev.filter((x) => x !== block.id)
+                            : [...prev, block.id],
+                        );
                       }}
-                      className={`rounded-lg py-1 text-[11px] font-extrabold ${
-                        newBlockShift === opt.id
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-card text-muted-foreground"
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
+                        active
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border bg-card text-muted-foreground"
                       }`}
                     >
-                      {opt.label}
+                      {active ? "✓ " : ""}
+                      {block.shortLabel}
+                      <span className="ml-1 font-mono text-[10px] opacity-75">
+                        {block.timeWindow}
+                      </span>
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewBlockIsPersonal((prev) => !prev);
+                    setNewBlockIds([]);
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
+                    newBlockIsPersonal
+                      ? "border-primary bg-primary/15 text-primary"
+                      : "border-border bg-card text-muted-foreground"
+                  }`}
+                >
+                  {newBlockIsPersonal ? "✓ " : ""}
+                  Personal / EPIs
+                </button>
               </div>
-
-              <div className="space-y-1">
-                <span className="block text-[11px] font-bold text-muted-foreground">
-                  Franja en «Mi Turno»:
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  {TIMELINE_BLOCK_IDS.map((bId) => {
-                    const active = newBlockIds.includes(bId);
-                    const eff = getEffectiveBlockSchedule(bId, config);
-                    return (
-                      <button
-                        key={bId}
-                        type="button"
-                        onClick={() =>
-                          setNewBlockIds((prev) =>
-                            prev.includes(bId) ? prev.filter((x) => x !== bId) : [...prev, bId],
-                          )
-                        }
-                        className={`rounded-lg border px-2 py-1 text-[11px] font-extrabold ${
-                          active
-                            ? "border-primary bg-primary/15 text-primary"
-                            : "border-border bg-card text-muted-foreground"
-                        } ${!eff.enabled ? "opacity-60" : ""}`}
-                      >
-                        {active ? "✓ " : ""}
-                        {eff.label}
-                        {!eff.enabled ? " (oculta)" : ""}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {!newBlockIsPersonal && newBlockIds.length === 0 && (
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Sin turno marcado: quedará visible en «Solo en Zonas».
+                </p>
+              )}
             </div>
 
             <div className="flex justify-end">
@@ -714,12 +801,36 @@ export function TasksAndBlocksTab({
 
       {/* Lista de bloques (colapsados por defecto para evitar ruido) */}
       <div className="space-y-2.5">
+        {visibleGroups.length === 0 && (
+          <section className="rounded-[22px] border border-dashed border-border bg-card p-5 text-center">
+            <p className="text-xs font-bold text-foreground">
+              {activeBlockMeta
+                ? `No hay bloques asignados a «${activeBlockMeta.shortLabel}».`
+                : "No hay bloques en esta sección."}
+            </p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Pulsa «Nuevo bloque» arriba para crear uno o asigna un bloque existente editándolo con el lápiz.
+            </p>
+          </section>
+        )}
         {visibleGroups.map((group) => {
           const periodic = isPeriodicGroupId(group.id);
           const isCustomGroup = group.id.startsWith("custom_grp:");
           const isExpanded = expandedGroupId === group.id;
           const isConfiguring = configGroupId === group.id;
           const effectiveBlockIds = getGroupEffectiveBlockIds(group);
+          const enabledBlockIdsInGroup = enabledBlocks
+            .filter((b) => b.groupIds.includes(group.id))
+            .map((b) => b.id);
+          const otherEnabledLabels = activeBlockMeta
+            ? enabledBlocks
+                .filter((b) => b.id !== activeBlockMeta.id && b.groupIds.includes(group.id))
+                .map((b) => b.shortLabel)
+            : [];
+          const configBlockCandidates = TIMELINE_BLOCK_IDS.filter(
+            (bId) =>
+              enabledBlocks.some((eb) => eb.id === bId) || effectiveBlockIds.includes(bId),
+          );
 
           return (
             <section
@@ -750,13 +861,19 @@ export function TasksAndBlocksTab({
                     </div>
                     <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                       {group.items.length} {group.items.length === 1 ? "tarea" : "tareas"}
-                      {!periodic && effectiveBlockIds.length > 0
-                        ? ` · En Mi Turno: ${effectiveBlockIds
-                            .map((id) => getEffectiveBlockSchedule(id, config).label)
-                            .join(", ")}`
-                        : !periodic
-                          ? " · Solo en Zonas"
-                          : ""}
+                      {!periodic && activeBlockMeta
+                        ? otherEnabledLabels.length > 0
+                          ? ` · Compartido con: ${otherEnabledLabels.join(", ")}`
+                          : ` · Solo en ${activeBlockMeta.shortLabel}`
+                        : !periodic && group.shift === "personal"
+                          ? " · Personal y EPIs"
+                          : !periodic && enabledBlockIdsInGroup.length > 0
+                            ? ` · En Mi Turno: ${enabledBlockIdsInGroup
+                                .map((id) => getEffectiveBlockSchedule(id, config).label)
+                                .join(", ")}`
+                            : !periodic
+                              ? " · Solo en Zonas"
+                              : ""}
                     </p>
                   </div>
                 </button>
@@ -835,56 +952,46 @@ export function TasksAndBlocksTab({
                     </div>
                   </div>
 
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <span className="block text-[11px] font-bold text-muted-foreground">
-                        Turno principal:
-                      </span>
-                      <div className="grid grid-cols-4 gap-1">
-                        {SHIFT_OPTIONS.map((opt) => (
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-bold text-muted-foreground">
+                      Turnos donde aparece en «Mi Turno»:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {configBlockCandidates.map((bId) => {
+                        const checked =
+                          group.shift !== "personal" && effectiveBlockIds.includes(bId);
+                        const eff = getEffectiveBlockSchedule(bId, config);
+                        return (
                           <button
-                            key={opt.id}
+                            key={bId}
                             type="button"
-                            onClick={() => handleGroupShiftChange(group.id, opt.id)}
-                            className={`rounded-lg py-1 text-[11px] font-extrabold ${
-                              group.shift === opt.id
-                                ? "bg-primary text-primary-foreground"
-                                : "bg-card text-muted-foreground"
-                            }`}
+                            aria-pressed={checked}
+                            onClick={() => handleToggleGroupBlock(group, bId)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
+                              checked
+                                ? "border-primary bg-primary/15 text-primary"
+                                : "border-border bg-card text-muted-foreground"
+                            } ${!eff.enabled ? "opacity-60" : ""}`}
                           >
-                            {opt.label}
+                            {checked ? "✓ " : ""}
+                            {eff.label}
+                            {!eff.enabled ? " (oculta)" : ""}
                           </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <span className="block text-[11px] font-bold text-muted-foreground">
-                        Visible en «Mi Turno»:
-                      </span>
-                      <div className="flex flex-wrap gap-1">
-                        {TIMELINE_BLOCK_IDS.map((bId) => {
-                          const checked = effectiveBlockIds.includes(bId);
-                          const eff = getEffectiveBlockSchedule(bId, config);
-                          return (
-                            <button
-                              key={bId}
-                              type="button"
-                              aria-pressed={checked}
-                              onClick={() => handleToggleGroupBlock(group, bId)}
-                              className={`rounded-lg border px-2 py-1 text-[11px] font-extrabold ${
-                                checked
-                                  ? "border-primary bg-primary/15 text-primary"
-                                  : "border-border bg-card text-muted-foreground"
-                              } ${!eff.enabled ? "opacity-60" : ""}`}
-                            >
-                              {checked ? "✓ " : ""}
-                              {eff.label}
-                              {!eff.enabled ? " (oculta)" : ""}
-                            </button>
-                          );
-                        })}
-                      </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        aria-pressed={group.shift === "personal"}
+                        onClick={() => handleToggleGroupPersonal(group)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
+                          group.shift === "personal"
+                            ? "border-primary bg-primary/15 text-primary"
+                            : "border-border bg-card text-muted-foreground"
+                        }`}
+                      >
+                        {group.shift === "personal" ? "✓ " : ""}
+                        Personal / EPIs
+                      </button>
                     </div>
                   </div>
 
@@ -1038,7 +1145,7 @@ export function TasksAndBlocksTab({
                                     >
                                       {moveTargetGroups.map((pg) => (
                                         <option key={pg.id} value={pg.id}>
-                                          {pg.title}
+                                          {formatMoveGroupOptionLabel(pg)}
                                         </option>
                                       ))}
                                     </select>

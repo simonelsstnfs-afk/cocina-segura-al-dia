@@ -10,6 +10,7 @@ import {
   Sunrise,
   Thermometer,
   Truck,
+  UtensilsCrossed,
 } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import { AppccChecklistAccordion } from "@/components/AppccChecklistAccordion";
@@ -41,10 +42,23 @@ import {
 } from "@/lib/appcc-data";
 import type { KitchenOrderId, KitchenOrderRule } from "@/lib/kitchen-orders";
 import type { PurchaseRecord, SuppliersWorkspaceState } from "@/lib/suppliers-data";
-import { getGroupProgress, getTemperaturesProgress } from "@/lib/timeline-blocks";
+import {
+  getBlockIdForZoneId,
+  getEnabledTimelineBlocks,
+  getGroupProgress,
+  getGroupsForTimelineBlock,
+  getTemperaturesProgress,
+  getUnassignedDailyGroups,
+  getZoneIdForBlockId,
+  resolveTimelineBlocks,
+  type ShiftZoneId,
+  type TimelineBlock,
+  type TimelineBlockId,
+} from "@/lib/timeline-blocks";
 
 export type ZoneId =
   | "manana"
+  | "mediodia"
   | "tarde"
   | "cierre"
   | "calidad"
@@ -57,6 +71,7 @@ interface ZonesExplorerProps {
   selectedZone: ZoneId | null;
   onSelectZone: (zone: ZoneId | null) => void;
   draft: DailyDraft;
+  blocks?: TimelineBlock[] | undefined;
   checklistGroups?: ChecklistGroup[] | undefined;
   cameras?: CameraSpec[] | undefined;
   kitchenConfig?: KitchenConfig | undefined;
@@ -99,14 +114,13 @@ interface ZoneCardMeta {
   featuredGrid?: boolean;
 }
 
-function sumDailyGroups(
-  shift: "manana" | "tarde" | "cierre" | "personal",
-  checks: Record<string, boolean>,
+function sumGroupsProgress(
   groups: ReadonlyArray<ChecklistGroup>,
+  checks: Record<string, boolean>,
 ): { completed: number; total: number } {
   let completed = 0;
   let total = 0;
-  for (const g of groups.filter((item) => item.shift === shift && !isPeriodicGroupId(item.id))) {
+  for (const g of groups) {
     const p = getGroupProgress(g, checks);
     completed += p.completed;
     total += p.total;
@@ -114,10 +128,41 @@ function sumDailyGroups(
   return { completed, total };
 }
 
+const SHIFT_ZONE_STYLE: Record<
+  TimelineBlockId,
+  {
+    icon: ReactNode;
+    iconBgClass: string;
+    summaryHint: string;
+  }
+> = {
+  apertura: {
+    icon: <Sun className="size-5" />,
+    iconBgClass: "bg-amber-50 text-amber-500",
+    summaryHint: "Cámaras y aperturas",
+  },
+  servicio_mediodia: {
+    icon: <UtensilsCrossed className="size-5" />,
+    iconBgClass: "bg-sky-50 text-sky-600",
+    summaryHint: "Servicio de almuerzo",
+  },
+  tarde_revision: {
+    icon: <Sunrise className="size-5" />,
+    iconBgClass: "bg-orange-50 text-orange-500",
+    summaryHint: "Servicio y mantenimiento",
+  },
+  cierre_noche: {
+    icon: <Moon className="size-5" />,
+    iconBgClass: "bg-indigo-50 text-indigo-500",
+    summaryHint: "Limpieza y sellado",
+  },
+};
+
 export function ZonesExplorer({
   selectedZone,
   onSelectZone,
   draft,
+  blocks,
   checklistGroups,
   cameras,
   kitchenConfig,
@@ -149,16 +194,55 @@ export function ZonesExplorer({
 }: ZonesExplorerProps) {
   const effectiveGroups = checklistGroups ?? CHECKLIST_GROUPS;
   const effectiveCameras = cameras ?? CAMARAS;
+  const effectiveBlocks = useMemo(
+    () => blocks ?? resolveTimelineBlocks(kitchenConfig, effectiveGroups),
+    [blocks, effectiveGroups, kitchenConfig],
+  );
+  const enabledBlocks = useMemo(
+    () => getEnabledTimelineBlocks(effectiveBlocks),
+    [effectiveBlocks],
+  );
   const effectiveSuppliersState = useMemo(
     () => suppliersState ?? draft.suppliersState ?? createDefaultSuppliersState(),
     [draft.suppliersState, suppliersState],
   );
+
+  const zoneGroupsByBlock = useMemo(() => {
+    const unassigned = getUnassignedDailyGroups(effectiveGroups, effectiveBlocks).filter(
+      (g) => g.items.length > 0,
+    );
+    const fallbackBlock = enabledBlocks[enabledBlocks.length - 1] ?? effectiveBlocks[effectiveBlocks.length - 1];
+    const map = new Map<TimelineBlockId, ChecklistGroup[]>();
+    for (const block of effectiveBlocks) {
+      const baseList = getGroupsForTimelineBlock(block.id, effectiveGroups, effectiveBlocks).filter(
+        (g) => g.items.length > 0,
+      );
+      const seen = new Set(baseList.map((g) => g.id));
+      for (const extra of unassigned) {
+        const legacyBlockId: TimelineBlockId =
+          extra.shift === "manana"
+            ? "apertura"
+            : extra.shift === "tarde"
+              ? "tarde_revision"
+              : "cierre_noche";
+        const legacyEnabled = enabledBlocks.some((b) => b.id === legacyBlockId);
+        const targetId = legacyEnabled ? legacyBlockId : (fallbackBlock?.id ?? legacyBlockId);
+        if (targetId === block.id && !seen.has(extra.id)) {
+          seen.add(extra.id);
+          baseList.push(extra);
+        }
+      }
+      map.set(block.id, baseList);
+    }
+    return map;
+  }, [effectiveBlocks, effectiveGroups, enabledBlocks]);
+
   const zones: ZoneCardMeta[] = useMemo(() => {
     const temps = getTemperaturesProgress(draft.temps, effectiveCameras);
-    const mananaChecks = sumDailyGroups("manana", draft.checks, effectiveGroups);
-    const tardeChecks = sumDailyGroups("tarde", draft.checks, effectiveGroups);
-    const cierreChecks = sumDailyGroups("cierre", draft.checks, effectiveGroups);
-    const personalChecks = sumDailyGroups("personal", draft.checks, effectiveGroups);
+    const personalGroups = effectiveGroups.filter(
+      (g) => g.shift === "personal" && !isPeriodicGroupId(g.id) && g.items.length > 0,
+    );
+    const personalChecks = sumGroupsProgress(personalGroups, draft.checks);
     const qualityP = calculateQualityProgress(draft.quality, effectiveCameras, kitchenConfig);
     const openingP = calculateBuffetOpeningProgress(draft.buffetOpening, kitchenConfig);
     const fryersDone = draft.fryers.filter(
@@ -169,38 +253,34 @@ export function ZonesExplorer({
     const periodicAlert = periodicAll.filter((e) => e.status === "overdue" || e.status === "due").length;
     const showFryersZone = kitchenConfig?.hotelOps?.showFryers ?? true;
 
+    const shiftCards: ZoneCardMeta[] = enabledBlocks.map((block) => {
+      const zoneId = getZoneIdForBlockId(block.id);
+      const blockGroups = zoneGroupsByBlock.get(block.id) ?? [];
+      const groupP = sumGroupsProgress(blockGroups, draft.checks);
+      const style = SHIFT_ZONE_STYLE[block.id];
+      const includeTemps = block.includeTemperatures === true;
+      const includeOrders = block.includeOrders === true;
+      return {
+        id: zoneId,
+        title: block.shortLabel,
+        description: `${block.timeWindow} · ${style.summaryHint}`,
+        icon: style.icon,
+        iconBgClass: style.iconBgClass,
+        completed:
+          groupP.completed +
+          (includeTemps ? temps.completed : 0) +
+          (includeOrders ? ordersSummary.completed : 0),
+        total:
+          groupP.total +
+          (includeTemps ? temps.total : 0) +
+          (includeOrders ? ordersSummary.total : 0),
+        ...(includeTemps ? { alertCount: temps.outOfRangeCount } : {}),
+        featuredGrid: true,
+      };
+    });
+
     const allZones: ZoneCardMeta[] = [
-      {
-        id: "manana",
-        title: "Mañana",
-        description: "Cámaras y aperturas",
-        icon: <Sun className="size-5" />,
-        iconBgClass: "bg-amber-50 text-amber-500",
-        completed: mananaChecks.completed + temps.completed + ordersSummary.completed,
-        total: mananaChecks.total + temps.total + ordersSummary.total,
-        alertCount: temps.outOfRangeCount,
-        featuredGrid: true,
-      },
-      {
-        id: "tarde",
-        title: "Tarde",
-        description: "Servicio y reposición",
-        icon: <Sunrise className="size-5" />,
-        iconBgClass: "bg-orange-50 text-orange-500",
-        completed: tardeChecks.completed,
-        total: tardeChecks.total,
-        featuredGrid: true,
-      },
-      {
-        id: "cierre",
-        title: "Cierre",
-        description: "Limpieza y sellado",
-        icon: <Moon className="size-5" />,
-        iconBgClass: "bg-indigo-50 text-indigo-500",
-        completed: cierreChecks.completed,
-        total: cierreChecks.total,
-        featuredGrid: true,
-      },
+      ...shiftCards,
       {
         id: "calidad",
         title: "Calidad",
@@ -209,7 +289,7 @@ export function ZonesExplorer({
         iconBgClass: "bg-rose-50 text-rose-500",
         completed: qualityP.completed + openingP.completed,
         total: qualityP.total + openingP.total,
-        featuredGrid: true,
+        featuredGrid: enabledBlocks.length <= 3,
       },
       {
         id: "freidoras",
@@ -256,7 +336,17 @@ export function ZonesExplorer({
       },
     ];
     return showFryersZone ? allZones : allZones.filter((z) => z.id !== "freidoras");
-  }, [draft, effectiveCameras, effectiveGroups, effectiveSuppliersState.suppliers, kitchenConfig, ordersSummary, todayKey]);
+  }, [
+    draft,
+    effectiveCameras,
+    effectiveGroups,
+    effectiveSuppliersState.suppliers,
+    enabledBlocks,
+    kitchenConfig,
+    ordersSummary,
+    todayKey,
+    zoneGroupsByBlock,
+  ]);
 
   if (!selectedZone) {
     const gridZones = zones.filter((z) => z.featuredGrid);
@@ -370,15 +460,51 @@ export function ZonesExplorer({
   }
 
   const activeMeta = zones.find((z) => z.id === selectedZone);
-  const shiftGroups =
+  const isShiftZone =
     selectedZone === "manana" ||
+    selectedZone === "mediodia" ||
     selectedZone === "tarde" ||
-    selectedZone === "cierre" ||
-    selectedZone === "personal"
+    selectedZone === "cierre";
+  const selectedBlockId = isShiftZone
+    ? getBlockIdForZoneId(selectedZone as ShiftZoneId)
+    : null;
+  const selectedBlock = selectedBlockId
+    ? effectiveBlocks.find((b) => b.id === selectedBlockId)
+    : undefined;
+
+  const shiftGroups = isShiftZone && selectedBlockId
+    ? selectedBlock?.enabled !== false
+      ? (zoneGroupsByBlock.get(selectedBlockId) ?? [])
+      : effectiveGroups.filter(
+          (g) =>
+            (selectedZone === "mediodia" ? g.shift === "tarde" : g.shift === selectedZone) &&
+            !isPeriodicGroupId(g.id) &&
+            g.items.length > 0,
+        )
+    : selectedZone === "personal"
       ? effectiveGroups.filter(
-          (g) => g.shift === selectedZone && !isPeriodicGroupId(g.id) && g.items.length > 0,
+          (g) => g.shift === "personal" && !isPeriodicGroupId(g.id) && g.items.length > 0,
         )
       : [];
+
+  const headerTitle = activeMeta?.title ?? selectedBlock?.shortLabel ?? "Zona";
+  const showOrdersAndTemps = isShiftZone
+    ? Boolean(selectedBlock ? selectedBlock.includeOrders || selectedBlock.includeTemperatures : selectedZone === "manana")
+    : false;
+  const showJarsSection = isShiftZone
+    ? Boolean(selectedBlock ? selectedBlock.includeJars : selectedZone === "manana")
+    : false;
+  const showFryersInline =
+    isShiftZone &&
+    (kitchenConfig?.hotelOps?.showFryers ?? true) &&
+    Boolean(selectedBlock ? selectedBlock.includeFryers : selectedZone === "tarde");
+  const showPeriodicInline =
+    isShiftZone &&
+    Boolean(
+      selectedBlock
+        ? selectedBlock.groupIds.some((gid) => isPeriodicGroupId(gid))
+        : selectedZone === "tarde",
+    );
 
   return (
     <div className="space-y-3">
@@ -392,7 +518,7 @@ export function ZonesExplorer({
           Zonas
         </button>
         <div className="min-w-0 flex-1 text-center">
-          <h1 className="truncate text-sm font-extrabold text-foreground">{activeMeta?.title}</h1>
+          <h1 className="truncate text-sm font-extrabold text-foreground">{headerTitle}</h1>
         </div>
         {activeMeta && (
           <span className="appcc-badge font-mono">
@@ -401,7 +527,7 @@ export function ZonesExplorer({
         )}
       </div>
 
-      {selectedZone === "manana" && (
+      {showOrdersAndTemps && (
         <>
           <AppccKitchenOrders
             dateKey={todayKey}
@@ -421,7 +547,7 @@ export function ZonesExplorer({
         </>
       )}
 
-      {selectedZone === "tarde" && (kitchenConfig?.hotelOps?.showFryers ?? true) && (
+      {showFryersInline && (
         <AppccFryers
           fryers={draft.fryers}
           limit={draft.fryerLimit}
@@ -444,7 +570,7 @@ export function ZonesExplorer({
         />
       ))}
 
-      {selectedZone === "tarde" && (
+      {showPeriodicInline && (
         <AppccPeriodicTasksPanel
           mode="timeline"
           groups={effectiveGroups}
@@ -473,7 +599,7 @@ export function ZonesExplorer({
         />
       )}
 
-      {selectedZone === "manana" && (
+      {showJarsSection && (
         <AppccJars jars={draft.jars} dateKey={draft.dateKey} onChange={onJarsChange} />
       )}
 

@@ -26,7 +26,7 @@ Domain-specific React UI components for the APPCC kitchen safety, quality contro
 - `KitchenSetupCard.tsx`: `KitchenSetupCard` — Renders onboarding cards to join an existing shared kitchen by invite code (`onJoinKitchen`) or create a new shared kitchen (`onCreateKitchen`), plus sign-out (`onSignOut`).
 - `TeamHubTab.tsx`: `TeamHubTab` — Unifies daily chef briefing, `AppccTeamSchedule`, and personnel/EPI checklists.
 - `TimelineAssistant.tsx`: `TimelineAssistant` — Proactive time-window assistant supporting enabled/overlapping shift tabs (`● En curso` on all active overlapping shifts), chronologically sorted accordions without fallback hour noise, at most 1 compact contextual notice line, sequential "step-by-step" guided accordions (first incomplete open, auto-advance on completion, manual toggle preserved), inline shift quality (`qualityHintShift` with resolved service hours), and persistent collapsed periodic tasks.
-- `ZonesExplorer.tsx`: `ZoneId`, `ZonesExplorer` — Unrestricted area card dashboard (`manana`, `tarde`, `cierre`, `periodicas`, `calidad`, `freidoras`, `proveedores`, `personal`) and full zone views.
+- `ZonesExplorer.tsx`: `ZoneId`, `ZonesExplorer` — Unrestricted area card dashboard driven by active timeline shifts (`manana`, `mediodia`, `tarde`, `cierre` mapped via `getZoneIdForBlockId`/`getBlockIdForZoneId`, plus `periodicas`, `calidad`, `freidoras`, `proveedores`, `personal`) and full zone views.
 - Subdirectories:
   - [UI Primitives](./ui/README.md) — Reusable shadcn/ui and Radix UI primitives.
 

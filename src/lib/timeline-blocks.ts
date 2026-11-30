@@ -267,6 +267,55 @@ export function getEnabledTimelineBlocks(
   return enabled.length > 0 ? enabled : [...blocks];
 }
 
+export type ShiftZoneId = "manana" | "mediodia" | "tarde" | "cierre";
+
+/** Maps a shift zone ID from `Zonas` (`Explorador`) to its timeline block ID. */
+export function getBlockIdForZoneId(zoneId: ShiftZoneId): TimelineBlockId {
+  if (zoneId === "manana") return "apertura";
+  if (zoneId === "mediodia") return "servicio_mediodia";
+  if (zoneId === "tarde") return "tarde_revision";
+  return "cierre_noche";
+}
+
+/** Maps a timeline block ID to its shift zone ID in `Zonas` (`Explorador`). */
+export function getZoneIdForBlockId(blockId: TimelineBlockId): ShiftZoneId {
+  if (blockId === "apertura") return "manana";
+  if (blockId === "servicio_mediodia") return "mediodia";
+  if (blockId === "tarde_revision") return "tarde";
+  return "cierre";
+}
+
+/** Returns all non-periodic checklist groups assigned to the given timeline block ID. */
+export function getGroupsForTimelineBlock(
+  blockId: TimelineBlockId,
+  resolvedGroups: ReadonlyArray<ChecklistGroup>,
+  resolvedBlocks: ReadonlyArray<TimelineBlock>,
+): ChecklistGroup[] {
+  const block = resolvedBlocks.find((b) => b.id === blockId);
+  if (!block) return [];
+  const allowedIds = new Set(block.groupIds);
+  const seen = new Set<string>();
+  const result: ChecklistGroup[] = [];
+  for (const group of resolvedGroups) {
+    if (isPeriodicGroupId(group.id)) continue;
+    if (!allowedIds.has(group.id) || seen.has(group.id)) continue;
+    seen.add(group.id);
+    result.push(group);
+  }
+  return result;
+}
+
+/** Returns non-periodic, non-personal groups not assigned to any enabled timeline block ("Solo en Zonas"). */
+export function getUnassignedDailyGroups(
+  resolvedGroups: ReadonlyArray<ChecklistGroup>,
+  resolvedBlocks: ReadonlyArray<TimelineBlock>,
+): ChecklistGroup[] {
+  const assignedIds = new Set(getEnabledTimelineBlocks(resolvedBlocks).flatMap((b) => b.groupIds));
+  return resolvedGroups.filter(
+    (g) => !isPeriodicGroupId(g.id) && g.shift !== "personal" && !assignedIds.has(g.id),
+  );
+}
+
 function resolveBlockMinuteBounds(block: TimelineBlock): { start: number; end: number } {
   const def = DEFAULT_BLOCK_SCHEDULES[block.id];
   const start = block.startMinutes ?? parseHHMMToMinutes(def.startTime) ?? 0;

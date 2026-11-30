@@ -9,8 +9,10 @@ import {
   resolveStaffDiningItems,
 } from "@/lib/appcc-data";
 import {
+  ALERT_TARGET_LABELS,
   HOTEL_3_SHIFTS_PRESET_SCHEDULES,
   createDefaultKitchenConfig,
+  deriveGroupShiftFromBlockIds,
   getActiveServiceSchedule,
   normalizeKitchenConfig,
   resolveAlertRuleTriggerMinutes,
@@ -21,10 +23,14 @@ import {
 } from "@/lib/kitchen-config";
 import { buildAutomaticReminders } from "@/lib/reminders-engine";
 import {
+  getBlockIdForZoneId,
   getBlockOverlapPairs,
   getEnabledTimelineBlocks,
+  getGroupsForTimelineBlock,
   getMatchingTimelineBlocks,
   getTimelineBlockForMinutes,
+  getUnassignedDailyGroups,
+  getZoneIdForBlockId,
   resolveTimelineBlocks,
   sortGroupsChronologicallyForBlock,
 } from "@/lib/timeline-blocks";
@@ -330,5 +336,72 @@ describe("Unified Schedules, Overlapping Shifts & Alert Engine", () => {
       config,
     });
     expect(afterLunch.some((r) => r.id === "auto-custom-rule_lunch_svc")).toBe(false);
+  });
+
+  it("derives group shift from block IDs, isolates Mediodía-only custom blocks, detects Solo en Zonas, and supports targetArea mediodia", () => {
+    expect(deriveGroupShiftFromBlockIds(["apertura"])).toBe("manana");
+    expect(deriveGroupShiftFromBlockIds(["servicio_mediodia"])).toBe("tarde");
+    expect(deriveGroupShiftFromBlockIds(["tarde_revision"])).toBe("tarde");
+    expect(deriveGroupShiftFromBlockIds(["cierre_noche"])).toBe("cierre");
+    expect(deriveGroupShiftFromBlockIds([], "cierre")).toBe("cierre");
+
+    expect(getBlockIdForZoneId("mediodia")).toBe("servicio_mediodia");
+    expect(getZoneIdForBlockId("servicio_mediodia")).toBe("mediodia");
+    expect(ALERT_TARGET_LABELS.mediodia).toBe("Mediodía");
+
+    const config = normalizeKitchenConfig({
+      ...createDefaultKitchenConfig(),
+      blockSchedules: {
+        apertura: { ...HOTEL_3_SHIFTS_PRESET_SCHEDULES.apertura },
+        servicio_mediodia: { ...HOTEL_3_SHIFTS_PRESET_SCHEDULES.servicio_mediodia },
+        tarde_revision: { ...HOTEL_3_SHIFTS_PRESET_SCHEDULES.tarde_revision },
+        cierre_noche: { ...HOTEL_3_SHIFTS_PRESET_SCHEDULES.cierre_noche },
+      },
+      customGroups: [
+        {
+          id: "custom_grp:pase_mediodia",
+          title: "Pase Mediodía",
+          shift: deriveGroupShiftFromBlockIds(["servicio_mediodia"]),
+          blockIds: ["servicio_mediodia"],
+        },
+        {
+          id: "custom_grp:solo_zonas",
+          title: "Solo Zonas Extra",
+          shift: "manana",
+          blockIds: [],
+        },
+      ],
+      customAlertRules: [
+        {
+          id: "rule_mediodia_target",
+          enabled: true,
+          title: "Revisar pase mediodía",
+          detail: "",
+          anchor: "fixed",
+          fixedTime: "12:15",
+          offsetMinutes: 0,
+          windowDurationMinutes: 45,
+          targetArea: "mediodia",
+          priority: "warning",
+          weekdays: [],
+        },
+      ],
+    });
+
+    const groups = resolveChecklistGroups(CHECKLIST_GROUPS, config);
+    const blocks = resolveTimelineBlocks(config, groups);
+
+    const mediodiaGroups = getGroupsForTimelineBlock("servicio_mediodia", groups, blocks);
+    const tardeGroups = getGroupsForTimelineBlock("tarde_revision", groups, blocks);
+    expect(mediodiaGroups.some((g) => g.id === "custom_grp:pase_mediodia")).toBe(true);
+    expect(tardeGroups.some((g) => g.id === "custom_grp:pase_mediodia")).toBe(false);
+    // Shared built-in group still appears in both shifts
+    expect(mediodiaGroups.some((g) => g.id === "checkTarde")).toBe(true);
+    expect(tardeGroups.some((g) => g.id === "checkTarde")).toBe(true);
+
+    const unassigned = getUnassignedDailyGroups(groups, blocks);
+    expect(unassigned.map((g) => g.id)).toContain("custom_grp:solo_zonas");
+    expect(unassigned.some((g) => g.id === "custom_grp:pase_mediodia")).toBe(false);
+    expect(config.customAlertRules[0]?.targetArea).toBe("mediodia");
   });
 });

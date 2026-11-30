@@ -801,6 +801,7 @@ function SharedAppccHome() {
               selectedZone={selectedZone}
               onSelectZone={setSelectedZone}
               draft={draft}
+              blocks={resolvedBlocks}
               checklistGroups={resolvedGroups}
               cameras={resolvedCameras}
               kitchenConfig={kitchenConfig}
