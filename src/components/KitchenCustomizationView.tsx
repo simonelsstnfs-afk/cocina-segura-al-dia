@@ -24,9 +24,12 @@ import { TasksAndBlocksTab } from "./customization/TasksAndBlocksTab";
 interface KitchenCustomizationViewProps {
   config: KitchenConfig;
   season: "verano" | "invierno";
+  syncState?: "ok" | "saving" | "error";
+  hasPendingOfflineChanges?: boolean;
+  onRetrySync?: () => void;
   onChange: (next: KitchenConfig) => void;
   onSeasonChange: (season: "verano" | "invierno") => void;
-  onBack: () => void;
+  onBack: () => void | Promise<void>;
 }
 
 type CustomTabId = "tareas" | "avisos" | "horarios" | "hotel";
@@ -34,12 +37,26 @@ type CustomTabId = "tareas" | "avisos" | "horarios" | "hotel";
 export function KitchenCustomizationView({
   config,
   season,
+  syncState = "ok",
+  hasPendingOfflineChanges = false,
+  onRetrySync,
   onChange,
   onSeasonChange,
   onBack,
 }: KitchenCustomizationViewProps) {
   const [activeTab, setActiveTab] = useState<CustomTabId>("tareas");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [closing, setClosing] = useState(false);
+
+  const handleClose = async () => {
+    if (closing) return;
+    setClosing(true);
+    try {
+      await onBack();
+    } finally {
+      setClosing(false);
+    }
+  };
 
   const resolvedGroups = useMemo(
     () => resolveChecklistGroups(CHECKLIST_GROUPS, config),
@@ -69,11 +86,12 @@ export function KitchenCustomizationView({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1 rounded-xl bg-secondary px-2.5 py-1.5 text-xs font-extrabold text-secondary-foreground hover:bg-accent"
+              disabled={closing}
+              onClick={() => void handleClose()}
+              className="inline-flex items-center gap-1 rounded-xl bg-primary px-3 py-1.5 text-xs font-extrabold text-primary-foreground hover:opacity-95 disabled:opacity-60"
             >
               <ArrowLeft className="size-3.5" />
-              Volver
+              {closing ? "Guardando…" : "Guardar y volver"}
             </button>
             <div>
               <h1 className="flex items-center gap-1.5 text-base font-extrabold tracking-tight text-foreground">
@@ -81,12 +99,26 @@ export function KitchenCustomizationView({
                 Personalizar cocina
               </h1>
               <p className="text-[11px] text-muted-foreground">
-                Adapta bloques, tareas, horas y avisos a tu ritmo.
+                {syncState === "saving"
+                  ? "Guardando cambios en la nube…"
+                  : syncState === "error" || hasPendingOfflineChanges
+                    ? "Pendiente de sincronizar (guardado en este dispositivo)"
+                    : "Cambios guardados en servidor ✓"}
               </p>
             </div>
           </div>
 
-          {confirmReset ? (
+          <div className="flex items-center gap-1.5">
+            {(syncState === "error" || hasPendingOfflineChanges) && onRetrySync && (
+              <button
+                type="button"
+                onClick={onRetrySync}
+                className="rounded-xl bg-destructive/15 px-2.5 py-1.5 text-[11px] font-extrabold text-destructive"
+              >
+                Reintentar
+              </button>
+            )}
+            {confirmReset ? (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -113,6 +145,7 @@ export function KitchenCustomizationView({
               Restaurar
             </button>
           )}
+          </div>
         </div>
 
         <div

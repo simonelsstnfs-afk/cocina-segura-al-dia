@@ -9,6 +9,36 @@ export function isDatabaseConfigured(): boolean {
   return Boolean(process.env["DATABASE_URL"]?.trim());
 }
 
+/**
+ * Unwraps accidentally double-encoded JSONB string scalars (up to 2 passes)
+ * so legacy stringified JSONB values deserialize back into objects/arrays cleanly.
+ */
+export function unwrapJsonValue(raw: unknown): unknown {
+  let current = raw;
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (typeof current !== "string") break;
+    const trimmed = current.trim();
+    if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[" && trimmed[0] !== '"')) {
+      break;
+    }
+    try {
+      current = JSON.parse(trimmed);
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+/**
+ * Encodes a JS value as a PostgreSQL JSONB parameter (`OID 3802`) without double-stringifying.
+ * Using `${JSON.stringify(x)}::jsonb` in `postgres@4.1.x` causes `postgres` to serialize the
+ * string a second time into a JSONB scalar string. Always use `toJsonbParam(sql, x)`.
+ */
+export function toJsonbParam(sql: DbSql, value: unknown): postgres.Parameter {
+  return sql.json((value ?? null) as postgres.JSONValue);
+}
+
 export function getSql(): DbSql {
   if (_sql) return _sql;
   const databaseUrl = process.env["DATABASE_URL"]?.trim();
@@ -172,5 +202,33 @@ async function applySchema(sql: DbSql): Promise<void> {
       kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
       sent_at timestamptz NOT NULL DEFAULT now()
     );
+    CREATE INDEX IF NOT EXISTS push_delivery_log_kitchen_idx
+      ON public.push_delivery_log (kitchen_id, sent_at);
+
+    -- Recover any JSONB rows that were accidentally stored as JSON string scalars
+    UPDATE public.kitchen_state
+    SET draft = (draft #>> '{}')::jsonb
+    WHERE jsonb_typeof(draft) = 'string'
+      AND left(btrim(draft #>> '{}'), 1) = '{';
+
+    UPDATE public.kitchen_state
+    SET history = (history #>> '{}')::jsonb
+    WHERE jsonb_typeof(history) = 'string'
+      AND left(btrim(history #>> '{}'), 1) = '[';
+
+    UPDATE public.kitchen_state
+    SET schedule = (schedule #>> '{}')::jsonb
+    WHERE jsonb_typeof(schedule) = 'string'
+      AND left(btrim(schedule #>> '{}'), 1) = '{';
+
+    UPDATE public.shift_records
+    SET out_of_range = (out_of_range #>> '{}')::jsonb
+    WHERE jsonb_typeof(out_of_range) = 'string'
+      AND left(btrim(out_of_range #>> '{}'), 1) = '[';
+
+    UPDATE public.shift_records
+    SET payload = (payload #>> '{}')::jsonb
+    WHERE jsonb_typeof(payload) = 'string'
+      AND left(btrim(payload #>> '{}'), 1) = '{';
   `);
 }

@@ -16,7 +16,7 @@ import {
   verifyPassword,
   type AuthContext,
 } from "./auth";
-import { ensureSchema, getSql, isDatabaseConfigured, type DbSql } from "./db";
+import { ensureSchema, getSql, isDatabaseConfigured, toJsonbParam, unwrapJsonValue, type DbSql } from "./db";
 import { getVapidPublicKey, sendTestPushForUser } from "./push";
 import {
   broadcastAccessLog,
@@ -122,10 +122,10 @@ async function upsertShiftRecords(
         ${record.cuenta ?? null},
         ${record.progreso},
         ${record.accion ?? ""},
-        ${JSON.stringify(record.fueraDeRango ?? [])}::jsonb,
+        ${toJsonbParam(sql, record.fueraDeRango ?? [])},
         ${photoPath},
         ${record.fotoNombre || null},
-        ${JSON.stringify(record)}::jsonb
+        ${toJsonbParam(sql, record)}
       )
       ON CONFLICT (id) DO NOTHING
     `;
@@ -353,9 +353,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           INSERT INTO public.kitchen_state (kitchen_id, draft, history, schedule, updated_by, updated_at)
           VALUES (
             ${row.id},
-            ${JSON.stringify(initialDraft)}::jsonb,
-            ${JSON.stringify(initialHistory)}::jsonb,
-            ${JSON.stringify(initialSchedule)}::jsonb,
+            ${toJsonbParam(sql, initialDraft)},
+            ${toJsonbParam(sql, initialHistory)},
+            ${toJsonbParam(sql, initialSchedule)},
             ${currentUser.id},
             now()
           )
@@ -553,9 +553,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             : new Date(row.updated_at).toISOString();
         return jsonResponse({
           state: {
-            draft: normalizeDraftForDay(row.draft, activeDay),
-            history: normalizeHistoryList(row.history),
-            schedule: normalizeSchedule(row.schedule),
+            draft: normalizeDraftForDay(unwrapJsonValue(row.draft), activeDay),
+            history: normalizeHistoryList(unwrapJsonValue(row.history)),
+            schedule: normalizeSchedule(unwrapJsonValue(row.schedule)),
             updatedBy: row.updated_by,
             updatedAt: updatedAtIso,
           },
@@ -606,9 +606,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             }
           }
 
-          const existingDraft = normalizeDraftForDay(existing.draft, activeDay);
-          const existingHistory = normalizeHistoryList(existing.history);
-          const existingSchedule = normalizeSchedule(existing.schedule);
+          const existingDraft = normalizeDraftForDay(unwrapJsonValue(existing.draft), activeDay);
+          const existingHistory = normalizeHistoryList(unwrapJsonValue(existing.history));
+          const existingSchedule = normalizeSchedule(unwrapJsonValue(existing.schedule));
 
           let nextDraft =
             body.draft !== undefined ? normalizeDraftForDay(body.draft, activeDay) : existingDraft;
@@ -645,9 +645,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
           const updatedRows = await q<Array<{ updated_at: Date | string }>>`
             UPDATE public.kitchen_state
-            SET draft = ${JSON.stringify(nextDraft)}::jsonb,
-                history = ${JSON.stringify(nextHistory)}::jsonb,
-                schedule = ${JSON.stringify(nextSchedule)}::jsonb,
+            SET draft = ${toJsonbParam(sql, nextDraft)},
+                history = ${toJsonbParam(sql, nextHistory)},
+                schedule = ${toJsonbParam(sql, nextSchedule)},
                 updated_by = ${currentUser.id},
                 updated_at = now()
             WHERE kitchen_id = ${kitchenId}

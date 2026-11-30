@@ -157,6 +157,7 @@ function SharedAppccHome() {
     setSchedule,
     uploadPhoto,
     appendShiftRecord,
+    flushCloudSave,
     retryCloudSync,
     cancelPendingSave,
     handleCreateKitchen,
@@ -270,6 +271,7 @@ function SharedAppccHome() {
   const pwaAlerts = usePwaAlerts(notificationsSummary, todayKey, kitchen?.id);
 
   const handleSignOut = async () => {
+    await flushCloudSave();
     cancelPendingSave();
     await recordMemberExit();
     await signOutCleanly(queryClient);
@@ -301,12 +303,16 @@ function SharedAppccHome() {
     if (nav === "settings") {
       if (!isMainAdmin) return;
       if (activeNav === "settings") {
+        void flushCloudSave();
         setActiveNav(previousNav === "settings" ? "timeline" : previousNav);
       } else {
         setPreviousNav(activeNav);
         setActiveNav("settings");
       }
       return;
+    }
+    if (activeNav === "settings") {
+      void flushCloudSave();
     }
     setActiveNav(nav);
     if (nav !== "zones") setSelectedZone(null);
@@ -885,6 +891,9 @@ function SharedAppccHome() {
             <KitchenCustomizationView
               config={kitchenConfig}
               season={draft.buffetOpening.season}
+              syncState={syncState}
+              hasPendingOfflineChanges={hasPendingOfflineChanges}
+              onRetrySync={() => void retryCloudSync()}
               onChange={handleKitchenConfigChange}
               onSeasonChange={(season) =>
                 setDraft((prev) => ({
@@ -892,9 +901,10 @@ function SharedAppccHome() {
                   buffetOpening: { ...prev.buffetOpening, season },
                 }))
               }
-              onBack={() =>
-                handleSelectNav(previousNav === "settings" ? "timeline" : previousNav)
-              }
+              onBack={async () => {
+                await flushCloudSave();
+                handleSelectNav(previousNav === "settings" ? "timeline" : previousNav);
+              }}
             />
           )}
         </main>

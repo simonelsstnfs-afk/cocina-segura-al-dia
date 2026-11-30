@@ -3,6 +3,8 @@ import { signOutAccount } from "./auth-client";
 import {
   SHOW_COOKING_CLEANING_DAYS,
   addDaysToDateKey,
+  createDefaultKitchenConfig,
+  createDefaultSuppliersState,
   createEmptyDraft,
   migrateCleaningChecks,
   normalizeBuffetOpening,
@@ -510,7 +512,9 @@ export function mergeDailyDrafts(
       ? local.buffetOpening.season !== base.buffetOpening.season
         ? local.buffetOpening.season
         : remote.buffetOpening.season
-      : remote.buffetOpening.season,
+      : local.buffetOpening.season !== "verano"
+        ? local.buffetOpening.season
+        : remote.buffetOpening.season,
     poolBarOk: base
       ? local.buffetOpening.poolBarOk !== base.buffetOpening.poolBarOk
         ? local.buffetOpening.poolBarOk
@@ -548,12 +552,21 @@ export function mergeDailyDrafts(
     ...(local.dismissedSuggestions ?? []),
   ]);
 
-  const kitchenConfig =
-    base && JSON.stringify(local.kitchenConfig) !== JSON.stringify(base.kitchenConfig)
+  const defaultConfigJson = JSON.stringify(createDefaultKitchenConfig());
+  const defaultSuppliersJson = JSON.stringify(createDefaultSuppliersState());
+
+  const kitchenConfig = base
+    ? JSON.stringify(local.kitchenConfig) !== JSON.stringify(base.kitchenConfig)
+      ? local.kitchenConfig
+      : remote.kitchenConfig
+    : JSON.stringify(local.kitchenConfig) !== defaultConfigJson
       ? local.kitchenConfig
       : remote.kitchenConfig;
-  const suppliersState =
-    base && JSON.stringify(local.suppliersState) !== JSON.stringify(base.suppliersState)
+  const suppliersState = base
+    ? JSON.stringify(local.suppliersState) !== JSON.stringify(base.suppliersState)
+      ? local.suppliersState
+      : remote.suppliersState
+    : JSON.stringify(local.suppliersState) !== defaultSuppliersJson
       ? local.suppliersState
       : remote.suppliersState;
 
@@ -776,7 +789,7 @@ export async function saveKitchenState(
   kitchenId: string,
   _userId: string,
   payload: { draft?: DailyDraft; history?: SavedShiftRecord[]; schedule?: KitchenSchedule },
-  options?: { expectedUpdatedAt?: string | undefined },
+  options?: { expectedUpdatedAt?: string | undefined; keepalive?: boolean | undefined },
 ): Promise<string> {
   let preparedDraft = payload.draft;
   let preparedHistory = payload.history;
@@ -815,6 +828,7 @@ export async function saveKitchenState(
     method: "PUT",
     credentials: "include",
     headers: { "content-type": "application/json" },
+    ...(options?.keepalive ? { keepalive: true } : {}),
     body: JSON.stringify({
       ...(preparedDraft !== undefined ? { draft: preparedDraft } : {}),
       ...(preparedHistory !== undefined ? { history: preparedHistory } : {}),

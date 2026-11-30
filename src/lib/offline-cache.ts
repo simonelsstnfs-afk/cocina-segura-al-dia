@@ -4,6 +4,7 @@ import type { KitchenInfo } from "./kitchen-sync";
 
 export const SCHEDULE_STORAGE_KEY = "appcc_schedule";
 export const PENDING_SYNC_STORAGE_KEY = "appcc_pending_sync";
+export const LAST_SYNCED_DRAFT_STORAGE_KEY = "appcc_last_synced_draft";
 export const CACHED_KITCHEN_STORAGE_KEY = "appcc_cached_kitchen";
 export const CACHED_USER_STORAGE_KEY = "appcc_cached_user";
 
@@ -241,5 +242,35 @@ export function writeCachedUser(user: CachedUser | null): void {
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+/** Reads the last server-confirmed draft snapshot used as 3-way merge base across reloads. */
+export function readLastSyncedDraft(): unknown | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_SYNCED_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** Persists the last server-confirmed draft snapshot, stripping inline Base64 photos to save quota. */
+export function writeLastSyncedDraft(draft: DailyDraft | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!draft) {
+      window.localStorage.removeItem(LAST_SYNCED_DRAFT_STORAGE_KEY);
+      return;
+    }
+    const safeDraft =
+      draft.fotoDataUrl && draft.fotoDataUrl.startsWith("data:")
+        ? { ...draft, fotoDataUrl: "" }
+        : draft;
+    window.localStorage.setItem(LAST_SYNCED_DRAFT_STORAGE_KEY, JSON.stringify(safeDraft));
+  } catch {
+    // Ignore quota / storage errors for non-critical merge base
   }
 }

@@ -6,7 +6,7 @@ import { normalizeDraftForDay } from "@/lib/kitchen-sync";
 import { buildNotificationsSummary } from "@/lib/reminders-engine";
 import { supplierProfilesToOrderRules } from "@/lib/suppliers-data";
 import { getTimelineBlockForMinutes, resolveTimelineBlocks } from "@/lib/timeline-blocks";
-import { ensureSchema, getSql, isDatabaseConfigured, type DbSql } from "./db";
+import { ensureSchema, getSql, isDatabaseConfigured, unwrapJsonValue, type DbSql } from "./db";
 import { getCanaryNow } from "./timezone";
 
 export interface PushPayload {
@@ -152,8 +152,8 @@ export async function runPushTick(): Promise<void> {
 
   for (const row of kitchenRows) {
     try {
-      const draft: DailyDraft = normalizeDraftForDay(row.draft, dateKey);
-      const schedule = normalizeSchedule(row.schedule);
+      const draft: DailyDraft = normalizeDraftForDay(unwrapJsonValue(row.draft), dateKey);
+      const schedule = normalizeSchedule(unwrapJsonValue(row.schedule));
       const config = draft.kitchenConfig;
       const groups = config ? resolveChecklistGroups(CHECKLIST_GROUPS, config) : CHECKLIST_GROUPS;
       const cameras = config ? resolveCameras(CAMARAS, config) : CAMARAS;

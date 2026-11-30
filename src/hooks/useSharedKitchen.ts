@@ -9,10 +9,12 @@ import {
 import { createDefaultSchedule, normalizeSchedule, type KitchenSchedule } from "@/lib/kitchen-schedule";
 import {
   readCachedKitchen,
+  readLastSyncedDraft,
   readLocalSchedule,
   readPendingSyncFlag,
   saveLocalCacheState,
   writeCachedKitchen,
+  writeLastSyncedDraft,
   writePendingSyncFlag,
 } from "@/lib/offline-cache";
 import {
@@ -98,6 +100,11 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
   const lastSyncedDraftRef = useRef<DailyDraft | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const mutationVersionRef = useRef(0);
+  const savedVersionRef = useRef(0);
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  const kitchenRef = useRef<KitchenInfo | null>(null);
+  kitchenRef.current = kitchen;
   const quotaWarnedRef = useRef(false);
   const loggedEntryKitchenRef = useRef<string | null>(null);
   const latestRef = useRef({ draft, schedule, history });
@@ -146,6 +153,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         lastSavedAtRef.current = ts;
         if (payload.draft) {
           lastSyncedDraftRef.current = payload.draft;
+          writeLastSyncedDraft(payload.draft);
         }
         return ts;
       } catch (err) {
@@ -200,6 +208,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         });
         lastSavedAtRef.current = nextTs;
         lastSyncedDraftRef.current = mergedDraft;
+        writeLastSyncedDraft(mergedDraft);
         return nextTs;
       }
     },
@@ -248,7 +257,17 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
           setKitchen(found);
           if (remote) {
             if (hadPendingOffline && local.hasData) {
-              const mergedDraft = mergeDailyDrafts(remote.draft, local.draft, key);
+              const rawBase = readLastSyncedDraft();
+              const normalizedBase =
+                rawBase && typeof rawBase === "object"
+                  ? normalizeDraftForDay(rawBase, key)
+                  : undefined;
+              const mergedDraft = mergeDailyDrafts(
+                remote.draft,
+                local.draft,
+                key,
+                normalizedBase,
+              );
               const mergedHistory = mergeShiftHistories(remote.history, local.history);
               latestRef.current = {
                 draft: mergedDraft,
@@ -260,6 +279,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
               setScheduleState(remote.schedule);
               lastSavedAtRef.current = remote.updatedAt;
               lastSyncedDraftRef.current = remote.draft;
+              writeLastSyncedDraft(remote.draft);
               persistLocalBackup({
                 draft: mergedDraft,
                 history: mergedHistory,
@@ -271,6 +291,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
                   history: mergedHistory,
                   schedule: remote.schedule,
                 });
+                savedVersionRef.current = mutationVersionRef.current;
                 if (!cancelled) {
                   setPendingOffline(false);
                   setSyncState("ok");
@@ -293,6 +314,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
               setScheduleState(remote.schedule);
               lastSavedAtRef.current = remote.updatedAt;
               lastSyncedDraftRef.current = remote.draft;
+              writeLastSyncedDraft(remote.draft);
               setPendingOffline(false);
               persistLocalBackup({
                 draft: remote.draft,
@@ -305,6 +327,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
             latestRef.current = { ...latestRef.current, draft: fresh };
             setDraftState(fresh);
             lastSyncedDraftRef.current = fresh;
+            writeLastSyncedDraft(fresh);
           }
           window.sessionStorage.removeItem(PENDING_INVITE_KEY);
         } else {
@@ -409,7 +432,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         const remoteHistory = normalizeHistoryList(payload.history);
         const remoteSchedule = normalizeSchedule(payload.schedule);
 
-        if (dirtyRef.current) {
+        if (dirtyRef.current || saveInFlightRef.current || mutationVersionRef.current > savedVersionRef.current) {
           const mergedDraft = mergeDailyDrafts(
             remoteDraft,
             latestRef.current.draft,
@@ -426,6 +449,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
           setHistory(mergedHistory);
           lastSavedAtRef.current = updatedAt;
           lastSyncedDraftRef.current = remoteDraft;
+          writeLastSyncedDraft(remoteDraft);
           persistLocalBackup({ draft: mergedDraft, history: mergedHistory });
           return;
         }
@@ -440,6 +464,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         setScheduleState(remoteSchedule);
         lastSavedAtRef.current = updatedAt;
         lastSyncedDraftRef.current = remoteDraft;
+        writeLastSyncedDraft(remoteDraft);
         persistLocalBackup({
           draft: remoteDraft,
           history: remoteHistory,
@@ -497,14 +522,66 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
     };
   }, [isMainAdmin, kitchen, userId, userIdentity]);
 
+  const flushCloudSave = useCallback(async (): Promise<boolean> => {
+    const activeKitchen = kitchenRef.current;
+    if (!activeKitchen) return true;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      dirtyRef.current = false;
+      setIsOnline(false);
+      setPendingOffline(true);
+      setSyncState("error");
+      return false;
+    }
+    if (saveInFlightRef.current) {
+      return saveInFlightRef.current;
+    }
+
+    const runner = (async () => {
+      try {
+        setSyncState("saving");
+        while (mutationVersionRef.current > savedVersionRef.current || dirtyRef.current) {
+          const targetVersion = mutationVersionRef.current;
+          dirtyRef.current = false;
+          await saveWithConflictResolution(activeKitchen.id, {
+            draft: latestRef.current.draft,
+            schedule: latestRef.current.schedule,
+          });
+          savedVersionRef.current = Math.max(savedVersionRef.current, targetVersion);
+        }
+        setPendingOffline(false);
+        setSyncState("ok");
+        return true;
+      } catch {
+        dirtyRef.current = false;
+        setPendingOffline(true);
+        setSyncState("error");
+        toast.error("Sin conexión estable: cambio guardado en este dispositivo y pendiente de subir.");
+        return false;
+      } finally {
+        saveInFlightRef.current = null;
+      }
+    })();
+
+    saveInFlightRef.current = runner;
+    return runner;
+  }, [saveWithConflictResolution, setPendingOffline]);
+
   const scheduleCloudSave = useCallback(
     (nextDraft: DailyDraft, nextSchedule: KitchenSchedule) => {
       if (!kitchen) return;
+      mutationVersionRef.current += 1;
       persistLocalBackup({
         draft: nextDraft,
         history: latestRef.current.history,
         schedule: nextSchedule,
       });
+      // Always record pending flag locally so fast tab/app close recovers changes on next open
+      writePendingSyncFlag(userId, true);
+
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         dirtyRef.current = false;
         setIsOnline(false);
@@ -515,26 +592,82 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
       dirtyRef.current = true;
       setSyncState("saving");
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(async () => {
+      saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        try {
-          await saveWithConflictResolution(kitchen.id, {
-            draft: latestRef.current.draft,
-            schedule: latestRef.current.schedule,
-          });
-          dirtyRef.current = false;
-          setPendingOffline(false);
-          setSyncState("ok");
-        } catch {
-          dirtyRef.current = false;
-          setPendingOffline(true);
-          setSyncState("error");
-          toast.error("Sin conexión estable: cambio guardado en este dispositivo y pendiente de subir.");
-        }
+        void flushCloudSave();
       }, 450);
     },
-    [kitchen, persistLocalBackup, saveWithConflictResolution, setPendingOffline],
+    [flushCloudSave, kitchen, persistLocalBackup, setPendingOffline, userId],
   );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const flushBeforeBackground = () => {
+      const activeKitchen = kitchenRef.current;
+      if (!activeKitchen) return;
+      const hasUnsaved =
+        mutationVersionRef.current > savedVersionRef.current ||
+        dirtyRef.current ||
+        saveTimerRef.current !== null;
+      if (!hasUnsaved) return;
+
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      writePendingSyncFlag(userId, true);
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (saveInFlightRef.current) return;
+
+      const draftSnap = latestRef.current.draft;
+      const scheduleSnap = latestRef.current.schedule;
+      const targetVersion = mutationVersionRef.current;
+      try {
+        const approxSize =
+          JSON.stringify(draftSnap).length + JSON.stringify(scheduleSnap).length;
+        if (approxSize >= 60_000) return;
+      } catch {
+        return;
+      }
+
+      void saveKitchenState(
+        activeKitchen.id,
+        userId,
+        { draft: draftSnap, schedule: scheduleSnap },
+        {
+          expectedUpdatedAt: lastSavedAtRef.current || undefined,
+          keepalive: true,
+        },
+      )
+        .then((ts) => {
+          lastSavedAtRef.current = ts;
+          lastSyncedDraftRef.current = draftSnap;
+          writeLastSyncedDraft(draftSnap);
+          savedVersionRef.current = Math.max(savedVersionRef.current, targetVersion);
+          if (mutationVersionRef.current === savedVersionRef.current) {
+            dirtyRef.current = false;
+            writePendingSyncFlag(userId, false);
+          }
+        })
+        .catch(() => {
+          // Keep pending flag in localStorage so startup recovers cleanly
+        });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushBeforeBackground();
+      }
+    };
+
+    window.addEventListener("pagehide", flushBeforeBackground);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushBeforeBackground);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [userId]);
 
   const setDraft = useCallback(
     (updater: DailyDraft | ((prev: DailyDraft) => DailyDraft)) => {
@@ -593,12 +726,14 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      const targetVersion = ++mutationVersionRef.current;
       try {
         await saveWithConflictResolution(kitchen.id, {
           draft: latestRef.current.draft,
           history: nextHistory,
           schedule: latestRef.current.schedule,
         });
+        savedVersionRef.current = Math.max(savedVersionRef.current, targetVersion);
         dirtyRef.current = false;
         setPendingOffline(false);
         setSyncState("ok");
@@ -621,12 +756,14 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
       return false;
     }
     setSyncState("saving");
+    const targetVersion = mutationVersionRef.current;
     try {
       await saveWithConflictResolution(kitchen.id, {
         draft: latestRef.current.draft,
         history: latestRef.current.history,
         schedule: latestRef.current.schedule,
       });
+      savedVersionRef.current = Math.max(savedVersionRef.current, targetVersion);
       dirtyRef.current = false;
       setPendingOffline(false);
       setSyncState("ok");
@@ -665,6 +802,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
       setKitchen(created);
       writeCachedKitchen(userId, created);
       lastSyncedDraftRef.current = draft;
+      writeLastSyncedDraft(draft);
       setPendingOffline(false);
       window.sessionStorage.removeItem(PENDING_INVITE_KEY);
     },
@@ -689,6 +827,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         setScheduleState(remote.schedule);
         lastSavedAtRef.current = remote.updatedAt;
         lastSyncedDraftRef.current = remote.draft;
+        writeLastSyncedDraft(remote.draft);
         persistLocalBackup({
           draft: remote.draft,
           history: remote.history,
@@ -729,6 +868,7 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
     setSchedule,
     uploadPhoto,
     appendShiftRecord,
+    flushCloudSave,
     retryCloudSync,
     cancelPendingSave,
     handleCreateKitchen,

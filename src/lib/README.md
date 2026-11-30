@@ -57,8 +57,8 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
   - Functions: `createDefaultAuditFilter`, `extractRecordDateKey`, `extractEquipmentNameFromOutOfRange`, `extractReadingFromOutOfRange`, `recordHasIncident`, `filterAuditHistory`, `computeEquipmentReincidence`, `summarizeAuditHistory`, `buildAuditRangeReport`
 - **`offline-cache.ts`**:
   - Types: `CachedUser`, `LocalSaveResult`
-  - Constants: `SCHEDULE_STORAGE_KEY`, `PENDING_SYNC_STORAGE_KEY`, `CACHED_KITCHEN_STORAGE_KEY`, `CACHED_USER_STORAGE_KEY`
-  - Functions: `readLocalSchedule`, `stripHistoryPhotosForLocalCache`, `saveLocalCacheState`, `readPendingSyncFlag`, `writePendingSyncFlag`, `readCachedKitchen`, `writeCachedKitchen`, `readCachedUser`, `writeCachedUser`
+  - Constants: `SCHEDULE_STORAGE_KEY`, `PENDING_SYNC_STORAGE_KEY`, `LAST_SYNCED_DRAFT_STORAGE_KEY`, `CACHED_KITCHEN_STORAGE_KEY`, `CACHED_USER_STORAGE_KEY`
+  - Functions: `readLocalSchedule`, `stripHistoryPhotosForLocalCache`, `saveLocalCacheState`, `readPendingSyncFlag`, `writePendingSyncFlag`, `readCachedKitchen`, `writeCachedKitchen`, `readCachedUser`, `writeCachedUser`, `readLastSyncedDraft`, `writeLastSyncedDraft`
 - **`utils.ts`**:
   - Functions: `cn`
 
