@@ -550,9 +550,13 @@ export function AppccControlTab({
             <span className="block font-bold text-foreground">Avisos del móvil</span>
             <span className="text-[11px] text-muted-foreground">
               {pwaAlerts.permission === "granted"
-                ? pwaAlerts.pushSubscribed
-                  ? "Activos + Push en segundo plano listo ✓"
-                  : "Permiso concedido ✓"
+                ? !pwaAlerts.prefs.enabled
+                  ? "Pausados en este dispositivo"
+                  : pwaAlerts.pushSubscribed
+                    ? pwaAlerts.prefs.criticalOnly
+                      ? "Push activo · Solo críticas ✓"
+                      : "Activos + Push en segundo plano listo ✓"
+                    : "Permiso concedido ✓"
                 : pwaAlerts.permission === "denied"
                   ? "Bloqueados en el navegador (permite notificaciones en ajustes del sitio)"
                   : pwaAlerts.permission === "unsupported"
@@ -560,15 +564,29 @@ export function AppccControlTab({
                     : "Pulsa activar para recibir avisos en la barra del teléfono"}
             </span>
           </div>
-          {pwaAlerts.permission !== "granted" && pwaAlerts.permission !== "unsupported" && (
+          {pwaAlerts.permission === "granted" ? (
             <button
               type="button"
-              onClick={() => void pwaAlerts.enableSystemNotifications()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-extrabold text-primary-foreground"
+              onClick={() => pwaAlerts.updatePrefs({ enabled: !pwaAlerts.prefs.enabled })}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold ${
+                pwaAlerts.prefs.enabled
+                  ? "border border-border bg-card text-foreground hover:bg-muted"
+                  : "bg-primary text-primary-foreground"
+              }`}
             >
-              <BellRing className="size-3.5" />
-              Activar avisos
+              {pwaAlerts.prefs.enabled ? "Pausar" : "Reanudar"}
             </button>
+          ) : (
+            pwaAlerts.permission !== "unsupported" && (
+              <button
+                type="button"
+                onClick={() => void pwaAlerts.enableSystemNotifications()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-extrabold text-primary-foreground"
+              >
+                <BellRing className="size-3.5" />
+                Activar avisos
+              </button>
+            )
           )}
         </div>
 
@@ -627,9 +645,11 @@ export function AppccControlTab({
             Probar sonido y aviso
           </button>
           <span className="text-[11px] text-muted-foreground">
-            {pwaAlerts.pushSubscribed
-              ? "Web Push HTTPS activo en segundo plano ✓"
-              : "Activa los avisos para recibir notificaciones Push con la app cerrada."}
+            {pwaAlerts.permission === "granted" && !pwaAlerts.prefs.enabled
+              ? "Notificaciones del móvil en pausa hasta que las reanudes."
+              : pwaAlerts.pushSubscribed
+                ? "Web Push HTTPS activo en segundo plano ✓"
+                : "Activa los avisos para recibir notificaciones Push con la app cerrada."}
           </span>
         </div>
       </section>

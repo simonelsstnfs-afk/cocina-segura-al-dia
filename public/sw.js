@@ -1,4 +1,4 @@
-const CACHE_NAME = "appcc-cocina-v3";
+const CACHE_NAME = "appcc-cocina-v4";
 const CORE_ASSETS = [
   "/manifest.webmanifest",
   "/icons/icon-192.png",

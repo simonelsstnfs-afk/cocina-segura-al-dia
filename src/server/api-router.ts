@@ -470,6 +470,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           endpoint?: unknown;
           keys?: { p256dh?: unknown; auth?: unknown };
         };
+        preferences?: {
+          enabled?: unknown;
+          criticalOnly?: unknown;
+        };
       }>(request);
       const kitchenId = typeof body?.kitchenId === "string" ? body.kitchenId : "";
       const memberKitchen = await getMemberKitchen(sql, currentUser.id, kitchenId);
@@ -485,12 +489,18 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
       const chefRole = memberKitchen.created_by === currentUser.id ? "jefe" : "segundo";
       const userAgent = request.headers.get("user-agent") ?? "";
+      const enabled =
+        typeof body?.preferences?.enabled === "boolean" ? body.preferences.enabled : true;
+      const criticalOnly =
+        typeof body?.preferences?.criticalOnly === "boolean"
+          ? body.preferences.criticalOnly
+          : false;
 
       await sql`
         INSERT INTO public.push_subscriptions (
-          kitchen_id, user_id, chef_role, endpoint, p256dh, auth, user_agent, updated_at
+          kitchen_id, user_id, chef_role, endpoint, p256dh, auth, user_agent, enabled, critical_only, updated_at
         ) VALUES (
-          ${kitchenId}, ${currentUser.id}, ${chefRole}, ${endpoint}, ${p256dh}, ${authKey}, ${userAgent}, now()
+          ${kitchenId}, ${currentUser.id}, ${chefRole}, ${endpoint}, ${p256dh}, ${authKey}, ${userAgent}, ${enabled}, ${criticalOnly}, now()
         )
         ON CONFLICT (endpoint) DO UPDATE SET
           kitchen_id = EXCLUDED.kitchen_id,
@@ -499,10 +509,51 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           p256dh = EXCLUDED.p256dh,
           auth = EXCLUDED.auth,
           user_agent = EXCLUDED.user_agent,
+          enabled = EXCLUDED.enabled,
+          critical_only = EXCLUDED.critical_only,
           updated_at = now()
       `;
 
       return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/push/preferences" && method === "PATCH") {
+      const body = await readJsonBody<{
+        kitchenId?: unknown;
+        enabled?: unknown;
+        criticalOnly?: unknown;
+        endpoint?: unknown;
+      }>(request);
+      const kitchenId = typeof body?.kitchenId === "string" ? body.kitchenId : "";
+      const memberKitchen = await getMemberKitchen(sql, currentUser.id, kitchenId);
+      if (!memberKitchen) return errorResponse("No tienes acceso a esta cocina.", 403);
+
+      const enabled = typeof body?.enabled === "boolean" ? body.enabled : true;
+      const criticalOnly = typeof body?.criticalOnly === "boolean" ? body.criticalOnly : false;
+      const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
+
+      const updatedRows = endpoint
+        ? await sql<Array<{ id: string }>>`
+            UPDATE public.push_subscriptions
+            SET enabled = ${enabled},
+                critical_only = ${criticalOnly},
+                updated_at = now()
+            WHERE kitchen_id = ${kitchenId}
+              AND user_id = ${currentUser.id}
+              AND endpoint = ${endpoint}
+            RETURNING id
+          `
+        : await sql<Array<{ id: string }>>`
+            UPDATE public.push_subscriptions
+            SET enabled = ${enabled},
+                critical_only = ${criticalOnly},
+                updated_at = now()
+            WHERE kitchen_id = ${kitchenId}
+              AND user_id = ${currentUser.id}
+            RETURNING id
+          `;
+
+      return jsonResponse({ ok: true, updated: updatedRows.length });
     }
 
     if (pathname === "/api/push/test" && method === "POST") {

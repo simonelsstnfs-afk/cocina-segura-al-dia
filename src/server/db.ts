@@ -190,9 +190,17 @@ async function applySchema(sql: DbSql): Promise<void> {
       p256dh text NOT NULL,
       auth text NOT NULL,
       user_agent text,
+      enabled boolean NOT NULL DEFAULT true,
+      critical_only boolean NOT NULL DEFAULT false,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     );
+
+    ALTER TABLE public.push_subscriptions
+      ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true;
+
+    ALTER TABLE public.push_subscriptions
+      ADD COLUMN IF NOT EXISTS critical_only boolean NOT NULL DEFAULT false;
 
     CREATE INDEX IF NOT EXISTS push_subscriptions_kitchen_idx
       ON public.push_subscriptions (kitchen_id, user_id);

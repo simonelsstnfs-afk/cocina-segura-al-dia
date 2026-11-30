@@ -3,9 +3,14 @@ import { CAMARAS, CHECKLIST_GROUPS, type DailyDraft } from "@/lib/appcc-data";
 import { resolveCameras, resolveChecklistGroups } from "@/lib/kitchen-config";
 import { normalizeSchedule, resolveDaySchedule, type ChefRole } from "@/lib/kitchen-schedule";
 import { normalizeDraftForDay } from "@/lib/kitchen-sync";
+import { buildPushDispatchPlan } from "@/lib/pwa-notifications";
 import { buildNotificationsSummary } from "@/lib/reminders-engine";
 import { supplierProfilesToOrderRules } from "@/lib/suppliers-data";
-import { getTimelineBlockForMinutes, resolveTimelineBlocks } from "@/lib/timeline-blocks";
+import {
+  getMatchingTimelineBlocks,
+  getTimelineBlockForMinutes,
+  resolveTimelineBlocks,
+} from "@/lib/timeline-blocks";
 import { ensureSchema, getSql, isDatabaseConfigured, unwrapJsonValue, type DbSql } from "./db";
 import { getCanaryNow } from "./timezone";
 
@@ -25,11 +30,14 @@ interface PushSubscriptionRow {
   endpoint: string;
   p256dh: string;
   auth: string;
+  enabled: boolean;
+  critical_only: boolean;
 }
 
 let vapidConfiguredForKeys = "";
 let schedulerHandle: ReturnType<typeof setInterval> | null = null;
 let initialTickTimer: ReturnType<typeof setTimeout> | null = null;
+let tickInFlight = false;
 
 export function getVapidPublicKey(): string {
   return process.env["VAPID_PUBLIC_KEY"]?.trim() ?? "";
@@ -105,7 +113,7 @@ export async function sendTestPushForUser(
     return { ok: false, sent: 0, reason: "VAPID no configurado en el servidor." };
   }
   const rows = await sql<PushSubscriptionRow[]>`
-    SELECT id, kitchen_id, user_id, chef_role, endpoint, p256dh, auth
+    SELECT id, kitchen_id, user_id, chef_role, endpoint, p256dh, auth, enabled, critical_only
     FROM public.push_subscriptions
     WHERE kitchen_id = ${kitchenId} AND user_id = ${userId}
   `;
@@ -123,100 +131,114 @@ export async function sendTestPushForUser(
 }
 
 export async function runPushTick(): Promise<void> {
+  if (tickInFlight) return;
   if (!isDatabaseConfigured() || !ensureVapidConfigured()) return;
 
-  await ensureSchema();
-  const sql = getSql();
-  const { dateKey, totalMinutes } = getCanaryNow();
+  tickInFlight = true;
+  try {
+    await ensureSchema();
+    const sql = getSql();
+    const { dateKey, totalMinutes } = getCanaryNow();
 
-  // Clean old deduplication keys older than 7 days
-  await sql`
-    DELETE FROM public.push_delivery_log
-    WHERE sent_at < now() - interval '7 days'
-  `;
+    // Clean old deduplication keys older than 7 days
+    await sql`
+      DELETE FROM public.push_delivery_log
+      WHERE sent_at < now() - interval '7 days'
+    `;
 
-  const kitchenRows = await sql<
-    Array<{
-      kitchen_id: string;
-      draft: unknown;
-      schedule: unknown;
-    }>
-  >`
-    SELECT ks.kitchen_id, ks.draft, ks.schedule
-    FROM public.kitchen_state ks
-    WHERE EXISTS (
-      SELECT 1 FROM public.push_subscriptions ps
-      WHERE ps.kitchen_id = ks.kitchen_id
-    )
-  `;
+    const kitchenRows = await sql<
+      Array<{
+        kitchen_id: string;
+        draft: unknown;
+        schedule: unknown;
+      }>
+    >`
+      SELECT ks.kitchen_id, ks.draft, ks.schedule
+      FROM public.kitchen_state ks
+      WHERE EXISTS (
+        SELECT 1 FROM public.push_subscriptions ps
+        WHERE ps.kitchen_id = ks.kitchen_id
+          AND ps.enabled = true
+      )
+    `;
 
-  for (const row of kitchenRows) {
-    try {
-      const draft: DailyDraft = normalizeDraftForDay(unwrapJsonValue(row.draft), dateKey);
-      const schedule = normalizeSchedule(unwrapJsonValue(row.schedule));
-      const config = draft.kitchenConfig;
-      const groups = config ? resolveChecklistGroups(CHECKLIST_GROUPS, config) : CHECKLIST_GROUPS;
-      const cameras = config ? resolveCameras(CAMARAS, config) : CAMARAS;
-      const blocks = resolveTimelineBlocks(config, groups);
-      const currentShift = getTimelineBlockForMinutes(totalMinutes, blocks).shift;
-      const supplierRules = draft.suppliersState
-        ? supplierProfilesToOrderRules(draft.suppliersState.suppliers)
-        : undefined;
+    for (const row of kitchenRows) {
+      try {
+        const draft: DailyDraft = normalizeDraftForDay(unwrapJsonValue(row.draft), dateKey);
+        const schedule = normalizeSchedule(unwrapJsonValue(row.schedule));
+        const config = draft.kitchenConfig;
+        const groups = config ? resolveChecklistGroups(CHECKLIST_GROUPS, config) : CHECKLIST_GROUPS;
+        const cameras = config ? resolveCameras(CAMARAS, config) : CAMARAS;
+        const blocks = resolveTimelineBlocks(config, groups);
+        const matchingBlocks = getMatchingTimelineBlocks(totalMinutes, blocks);
+        const primaryShift = getTimelineBlockForMinutes(totalMinutes, blocks).shift;
+        const hasOpenShiftNow = matchingBlocks.length > 0;
+        const activeShifts = hasOpenShiftNow
+          ? Array.from(new Set(matchingBlocks.map((b) => b.shift)))
+          : [primaryShift];
+        const supplierRules = draft.suppliersState
+          ? supplierProfilesToOrderRules(draft.suppliersState.suppliers)
+          : undefined;
 
-      const summary = buildNotificationsSummary({
-        draft,
-        dateKey,
-        nowMinutes: totalMinutes,
-        currentShift,
-        config,
-        groups,
-        cameras,
-        supplierRules,
-      });
-
-      const actionableAlerts = summary.urgentAlerts.filter(
-        (alert) => alert.priority === "critical" || alert.priority === "warning",
-      );
-      if (actionableAlerts.length === 0) continue;
-
-      const daySchedule = resolveDaySchedule(schedule, dateKey);
-      const onDutyRole: ChefRole = daySchedule.shifts[currentShift];
-      const workingSet = new Set<ChefRole>(daySchedule.workingChefs);
-      // Only send to chef assigned to current shift (if working today); if neither marked working, fall back to all
-      const subscriptions = await sql<PushSubscriptionRow[]>`
-        SELECT id, kitchen_id, user_id, chef_role, endpoint, p256dh, auth
-        FROM public.push_subscriptions
-        WHERE kitchen_id = ${row.kitchen_id}
-      `;
-
-      const targetSubs = subscriptions.filter((sub) => {
-        if (!sub.chef_role) return true;
-        if (workingSet.size === 0) return true;
-        return sub.chef_role === onDutyRole && workingSet.has(sub.chef_role);
-      });
-      if (targetSubs.length === 0) continue;
-
-      for (const alert of actionableAlerts) {
-        const dedupKey = `${row.kitchen_id}:${dateKey}:${alert.id}:${alert.priority}`;
-        const inserted = await sql<Array<{ dedup_key: string }>>`
-          INSERT INTO public.push_delivery_log (dedup_key, kitchen_id)
-          VALUES (${dedupKey}, ${row.kitchen_id})
-          ON CONFLICT (dedup_key) DO NOTHING
-          RETURNING dedup_key
-        `;
-        if (inserted.length === 0) continue;
-
-        await sendPushToSubscriptions(sql, targetSubs, {
-          title: alert.title,
-          body: alert.detail,
-          priority: alert.priority,
-          tag: `appcc-${alert.id}`,
-          url: "/",
+        const summary = buildNotificationsSummary({
+          draft,
+          dateKey,
+          nowMinutes: totalMinutes,
+          currentShift: primaryShift,
+          config,
+          groups,
+          cameras,
+          supplierRules,
         });
+
+        const daySchedule = resolveDaySchedule(schedule, dateKey);
+        const subscriptions = await sql<PushSubscriptionRow[]>`
+          SELECT id, kitchen_id, user_id, chef_role, endpoint, p256dh, auth, enabled, critical_only
+          FROM public.push_subscriptions
+          WHERE kitchen_id = ${row.kitchen_id}
+            AND enabled = true
+        `;
+        if (subscriptions.length === 0) continue;
+
+        const subById = new Map(subscriptions.map((sub) => [sub.id, sub]));
+        const dispatchPlan = buildPushDispatchPlan({
+          kitchenId: row.kitchen_id,
+          dateKey,
+          summary,
+          activeShifts,
+          hasOpenShiftNow,
+          daySchedule,
+          subscriptions: subscriptions.map((sub) => ({
+            id: sub.id,
+            userId: sub.user_id,
+            chefRole: sub.chef_role,
+            enabled: sub.enabled !== false,
+            criticalOnly: Boolean(sub.critical_only),
+          })),
+        });
+
+        for (const planned of dispatchPlan) {
+          const targetRows = planned.targetSubscriptionIds
+            .map((id) => subById.get(id))
+            .filter((item): item is PushSubscriptionRow => Boolean(item));
+          if (targetRows.length === 0) continue;
+
+          const inserted = await sql<Array<{ dedup_key: string }>>`
+            INSERT INTO public.push_delivery_log (dedup_key, kitchen_id)
+            VALUES (${planned.dedupKey}, ${row.kitchen_id})
+            ON CONFLICT (dedup_key) DO NOTHING
+            RETURNING dedup_key
+          `;
+          if (inserted.length === 0) continue;
+
+          await sendPushToSubscriptions(sql, targetRows, planned.payload);
+        }
+      } catch (err) {
+        console.error("[push] Error procesando avisos de cocina:", err);
       }
-    } catch (err) {
-      console.error("[push] Error procesando avisos de cocina:", err);
     }
+  } finally {
+    tickInFlight = false;
   }
 }
 
@@ -232,6 +254,6 @@ export function startPushScheduler(): void {
 
   schedulerHandle = setInterval(() => {
     void runPushTick().catch((err) => console.error("[push] Error en scheduler:", err));
-  }, 5 * 60_000);
+  }, 60_000);
   if (typeof schedulerHandle.unref === "function") schedulerHandle.unref();
 }

@@ -1,5 +1,8 @@
+import type { ShiftId } from "./appcc-data";
+import type { ChefRole, ResolvedDaySchedule } from "./kitchen-schedule";
 import type {
   NotificationsSummary,
+  NotificationsTabId,
   ReminderActionTarget,
   ReminderPriority,
 } from "./reminders-engine";
@@ -282,4 +285,190 @@ export function isStandalonePwa(): boolean {
 export function isIosDevice(): boolean {
   if (typeof navigator === "undefined") return false;
   return /iphone|ipad|ipod/i.test(navigator.userAgent);
+}
+
+const VALID_NOTIF_TABS = new Set<NotificationsTabId>(["urgente", "relevo", "cadencias"]);
+const VALID_NOTIF_AREAS = new Set<ReminderActionTarget>([
+  "incident",
+  "manana",
+  "mediodia",
+  "tarde",
+  "cierre",
+  "calidad",
+  "freidoras",
+  "periodicas",
+  "personal",
+  "proveedores",
+  "control",
+]);
+
+export interface NotificationLaunchTarget {
+  tab: NotificationsTabId;
+  area?: ReminderActionTarget | undefined;
+}
+
+/** Builds an app-relative launch URL opening the notifications drawer on a target tab. */
+export function buildNotificationTargetUrl(
+  tab: NotificationsTabId,
+  area?: ReminderActionTarget,
+): string {
+  return area ? `/?notif=${tab}&area=${encodeURIComponent(area)}` : `/?notif=${tab}`;
+}
+
+/** Parses `notif` / `area` query parameters from a clicked notification URL or search string. */
+export function parseNotificationLaunchUrl(rawUrl: string): NotificationLaunchTarget | null {
+  const clean = rawUrl.trim();
+  if (!clean) return null;
+  const queryStart = clean.indexOf("?");
+  const query = queryStart >= 0 ? clean.slice(queryStart + 1) : clean.replace(/^\?/, "");
+  if (!query || !query.includes("notif=")) return null;
+
+  const params = new URLSearchParams(query);
+  const tab = params.get("notif");
+  if (!tab || !VALID_NOTIF_TABS.has(tab as NotificationsTabId)) return null;
+
+  const rawArea = params.get("area");
+  const area =
+    rawArea && VALID_NOTIF_AREAS.has(rawArea as ReminderActionTarget)
+      ? (rawArea as ReminderActionTarget)
+      : undefined;
+
+  return {
+    tab: tab as NotificationsTabId,
+    ...(area ? { area } : {}),
+  };
+}
+
+export interface PushDispatchSubscription {
+  id: string;
+  userId: string;
+  chefRole: ChefRole | null;
+  enabled: boolean;
+  criticalOnly: boolean;
+}
+
+export interface PlannedPushMessage {
+  dedupKey: string;
+  payload: {
+    title: string;
+    body: string;
+    priority: ReminderPriority;
+    tag: string;
+    url: string;
+  };
+  targetSubscriptionIds: string[];
+}
+
+/**
+ * Computes deduplicated background Web Push messages across urgent alerts (critical, warning,
+ * and custom info rules), due handover (`Relevo`) notes, and 1 daily overdue periodic summary,
+ * targeting all working chefs currently on active overlapping shifts and honoring device filters.
+ */
+export function buildPushDispatchPlan(params: {
+  kitchenId: string;
+  dateKey: string;
+  summary: NotificationsSummary;
+  activeShifts: ReadonlyArray<ShiftId>;
+  hasOpenShiftNow: boolean;
+  daySchedule: ResolvedDaySchedule;
+  subscriptions: ReadonlyArray<PushDispatchSubscription>;
+}): PlannedPushMessage[] {
+  const {
+    kitchenId,
+    dateKey,
+    summary,
+    activeShifts,
+    hasOpenShiftNow,
+    daySchedule,
+    subscriptions,
+  } = params;
+
+  if (!kitchenId || !dateKey || subscriptions.length === 0) return [];
+
+  const workingSet = new Set<ChefRole>(daySchedule.workingChefs);
+
+  const resolveEligibleIds = (
+    priority: ReminderPriority,
+    shiftFilter?: ShiftId | "cualquiera",
+  ): string[] => {
+    const roles =
+      shiftFilter && shiftFilter !== "cualquiera"
+        ? new Set<ChefRole>([daySchedule.shifts[shiftFilter]])
+        : new Set<ChefRole>(activeShifts.map((shift) => daySchedule.shifts[shift]));
+
+    return subscriptions
+      .filter((sub) => {
+        if (!sub.enabled) return false;
+        if (sub.criticalOnly && priority !== "critical") return false;
+        if (!sub.chefRole || workingSet.size === 0) return true;
+        return workingSet.has(sub.chefRole) && roles.has(sub.chefRole);
+      })
+      .map((sub) => sub.id);
+  };
+
+  const messages: PlannedPushMessage[] = [];
+
+  for (const alert of summary.urgentAlerts) {
+    const targetSubscriptionIds = resolveEligibleIds(alert.priority);
+    if (targetSubscriptionIds.length === 0) continue;
+    messages.push({
+      dedupKey: `${kitchenId}:${dateKey}:${alert.id}:${alert.priority}`,
+      payload: {
+        title: alert.title,
+        body: alert.detail,
+        priority: alert.priority,
+        tag: `appcc-${alert.id}`,
+        url: buildNotificationTargetUrl("urgente", alert.actionTarget),
+      },
+      targetSubscriptionIds,
+    });
+  }
+
+  for (const reminder of summary.manualReminders) {
+    if (reminder.done || reminder.dueDate > dateKey) continue;
+    if (reminder.targetShift !== "cualquiera" && !activeShifts.includes(reminder.targetShift)) {
+      continue;
+    }
+    const targetSubscriptionIds = resolveEligibleIds("info", reminder.targetShift);
+    if (targetSubscriptionIds.length === 0) continue;
+    messages.push({
+      dedupKey: `${kitchenId}:${dateKey}:manual-${reminder.id}`,
+      payload: {
+        title: `Relevo: ${reminder.title}`,
+        body: reminder.detail || `Nota dejada por ${reminder.createdBy}`,
+        priority: "info",
+        tag: `appcc-manual-${reminder.id}`,
+        url: buildNotificationTargetUrl("relevo"),
+      },
+      targetSubscriptionIds,
+    });
+  }
+
+  if (hasOpenShiftNow && summary.periodicSummary.overdueCount > 0) {
+    const targetSubscriptionIds = resolveEligibleIds("warning");
+    if (targetSubscriptionIds.length > 0) {
+      const overdueTasks = summary.periodicSummary.tasks.filter((t) => t.status === "overdue");
+      const count = summary.periodicSummary.overdueCount;
+      const previewTitles = overdueTasks
+        .slice(0, 2)
+        .map((t) => t.spec.title)
+        .join(" · ");
+      messages.push({
+        dedupKey: `${kitchenId}:${dateKey}:periodic-overdue-summary`,
+        payload: {
+          title:
+            count === 1
+              ? "1 tarea periódica vencida"
+              : `${count} tareas periódicas vencidas`,
+          body: `${previewTitles}${count > 2 ? "…" : ""}`,
+          priority: "warning",
+          tag: "appcc-periodic-overdue",
+          url: buildNotificationTargetUrl("cadencias"),
+        },
+        targetSubscriptionIds,
+      });
+    }
+  }
+
+  return messages;
 }

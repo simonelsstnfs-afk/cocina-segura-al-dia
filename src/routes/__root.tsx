@@ -144,11 +144,12 @@ function RootComponent() {
       const payload = event.data as { type?: unknown; url?: unknown } | null;
       if (!payload || payload.type !== "APPCC_NOTIFICATION_CLICK") return;
       const rawUrl = typeof payload.url === "string" ? payload.url : "/";
-      const safePath = rawUrl.startsWith("/") && !rawUrl.startsWith("//") ? rawUrl : "/";
-      if (window.location.pathname !== safePath) {
-        void router.navigate({ to: safePath as "/" });
+      const safeUrl = rawUrl.startsWith("/") && !rawUrl.startsWith("//") ? rawUrl : "/";
+      const targetPathname = safeUrl.split("?")[0] || "/";
+      if (window.location.pathname !== targetPathname) {
+        void router.navigate({ to: targetPathname as "/" });
       }
-      window.dispatchEvent(new CustomEvent("appcc-notification-click", { detail: { url: safePath } }));
+      window.dispatchEvent(new CustomEvent("appcc-notification-click", { detail: { url: safeUrl } }));
     };
     navigator.serviceWorker.addEventListener("message", handleSwMessage);
     return () => navigator.serviceWorker.removeEventListener("message", handleSwMessage);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
+  buildNotificationTargetUrl,
   extractDispatchableAlerts,
   getNewlyTriggeredAlerts,
   getNotificationPermissionState,
@@ -58,17 +59,40 @@ async function fetchVapidPublicKeyFromServer(): Promise<string> {
 async function registerPushSubscriptionOnServer(
   kitchenId: string,
   subscription: PushSubscriptionJSON,
+  preferences: Pick<NotificationPreferences, "enabled" | "criticalOnly">,
 ): Promise<boolean> {
   try {
     const res = await fetch("/api/push/subscribe", {
       method: "POST",
       credentials: "include",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kitchenId, subscription }),
+      body: JSON.stringify({ kitchenId, subscription, preferences }),
     });
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+async function syncPushPreferencesToServer(
+  kitchenId: string,
+  preferences: Pick<NotificationPreferences, "enabled" | "criticalOnly">,
+  endpoint?: string,
+): Promise<void> {
+  try {
+    await fetch("/api/push/preferences", {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        kitchenId,
+        enabled: preferences.enabled,
+        criticalOnly: preferences.criticalOnly,
+        ...(endpoint ? { endpoint } : {}),
+      }),
+    });
+  } catch {
+    // Ignore transient network errors when offline
   }
 }
 
@@ -89,6 +113,9 @@ export function usePwaAlerts(
   const installEventRef = useRef<BeforeInstallPromptEvent | null>(null);
   const seenKeysRef = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
+  const pushEndpointRef = useRef<string | undefined>(undefined);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -122,7 +149,11 @@ export function usePwaAlerts(
       if (!vapidKey || cancelled) return;
       const sub = await subscribeToWebPush(vapidKey);
       if (!sub || cancelled) return;
-      const saved = await registerPushSubscriptionOnServer(kitchenId, sub);
+      if (sub.endpoint) pushEndpointRef.current = sub.endpoint;
+      const saved = await registerPushSubscriptionOnServer(kitchenId, sub, {
+        enabled: prefsRef.current.enabled,
+        criticalOnly: prefsRef.current.criticalOnly,
+      });
       if (!cancelled && saved) setPushSubscribed(true);
     })();
     return () => {
@@ -145,7 +176,7 @@ export function usePwaAlerts(
       return;
     }
 
-    if (fresh.length === 0) return;
+    if (fresh.length === 0 || !prefs.enabled) return;
 
     const sorted = [...fresh].sort(
       (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority],
@@ -159,36 +190,59 @@ export function usePwaAlerts(
     if (prefs.vibrateEnabled) {
       triggerDeviceVibration(topAlert.priority);
     }
-    if (prefs.enabled && permission === "granted") {
-      void showSystemNotification({
-        title: topAlert.title,
-        body: topAlert.body,
-        priority: topAlert.priority,
-        tag: topAlert.tag,
-        url: "/",
-      });
+    if (permission === "granted") {
+      for (const item of sorted.slice(0, 3)) {
+        const notifTab = item.id.startsWith("manual-") ? "relevo" : "urgente";
+        void showSystemNotification({
+          title: item.title,
+          body: item.body,
+          priority: item.priority,
+          tag: item.tag,
+          url: buildNotificationTargetUrl(notifTab, item.target),
+        });
+      }
     }
   }, [dateKey, permission, prefs, summary]);
 
-  const updatePrefs = useCallback((patch: Partial<NotificationPreferences>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
+  const updatePrefs = useCallback(
+    (patch: Partial<NotificationPreferences>) => {
+      const next = { ...prefsRef.current, ...patch };
+      prefsRef.current = next;
+      setPrefs(next);
       saveNotificationPreferences(next);
-      return next;
-    });
-  }, []);
+      if (
+        kitchenId &&
+        permission === "granted" &&
+        (patch.enabled !== undefined || patch.criticalOnly !== undefined)
+      ) {
+        void syncPushPreferencesToServer(
+          kitchenId,
+          { enabled: next.enabled, criticalOnly: next.criticalOnly },
+          pushEndpointRef.current,
+        );
+      }
+    },
+    [kitchenId, permission],
+  );
 
   const enableSystemNotifications = useCallback(async () => {
     const result = await requestSystemNotificationPermission();
     setPermission(result);
 
     if (result === "granted") {
-      updatePrefs({ enabled: true });
+      const nextPrefs = { ...prefsRef.current, enabled: true };
+      prefsRef.current = nextPrefs;
+      setPrefs(nextPrefs);
+      saveNotificationPreferences(nextPrefs);
       const vapidKey = await fetchVapidPublicKeyFromServer();
       if (vapidKey && kitchenId) {
         const sub = await subscribeToWebPush(vapidKey);
         if (sub) {
-          const saved = await registerPushSubscriptionOnServer(kitchenId, sub);
+          if (sub.endpoint) pushEndpointRef.current = sub.endpoint;
+          const saved = await registerPushSubscriptionOnServer(kitchenId, sub, {
+            enabled: nextPrefs.enabled,
+            criticalOnly: nextPrefs.criticalOnly,
+          });
           setPushSubscribed(saved);
         }
       }
@@ -210,7 +264,7 @@ export function usePwaAlerts(
     }
 
     toast.info("Tu navegador actual no soporta notificaciones nativas en segundo plano.");
-  }, [kitchenId, updatePrefs]);
+  }, [kitchenId]);
 
   const promptInstallPwa = useCallback(async () => {
     const promptEvent = installEventRef.current;

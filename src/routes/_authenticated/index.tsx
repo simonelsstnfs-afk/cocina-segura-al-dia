@@ -11,6 +11,7 @@ import { NotificationsDrawerModal } from "@/components/NotificationsDrawerModal"
 import { TeamHubTab } from "@/components/TeamHubTab";
 import { TimelineAssistant } from "@/components/TimelineAssistant";
 import { ZonesExplorer, type ZoneId } from "@/components/ZonesExplorer";
+import { parseNotificationLaunchUrl } from "@/lib/pwa-notifications";
 import { usePwaAlerts } from "@/hooks/usePwaAlerts";
 import { useSharedKitchen } from "@/hooks/useSharedKitchen";
 import {
@@ -129,8 +130,19 @@ function SharedAppccHome() {
   }, []);
 
   useEffect(() => {
-    const onNotificationClick = () => {
-      setNotificationsInitialTab("urgente");
+    if (typeof window === "undefined") return;
+    const launch = parseNotificationLaunchUrl(window.location.search);
+    if (launch) {
+      setNotificationsInitialTab(launch.tab);
+      setNotificationsOpenAddForm(false);
+      setNotificationsOpen(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+
+    const onNotificationClick = (event: Event) => {
+      const url = (event as CustomEvent<{ url?: unknown }>).detail?.url;
+      const parsed = typeof url === "string" ? parseNotificationLaunchUrl(url) : null;
+      setNotificationsInitialTab(parsed?.tab ?? "urgente");
       setNotificationsOpenAddForm(false);
       setNotificationsOpen(true);
     };

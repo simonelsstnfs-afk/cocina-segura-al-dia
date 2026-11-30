@@ -42,9 +42,9 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
   - Constants: `PERIODIC_UPCOMING_WINDOW_DAYS`, `PERIODIC_GROUP_META`
   - Functions: `isPeriodicGroupId`, `createEmptyPeriodicTasks`, `normalizePeriodicTasks`, `getPeriodicTaskSpecsFromGroups`, `evaluatePeriodicTask`, `evaluatePeriodicTasks`, `getDueOrUpcomingPeriodicTasks`, `markPeriodicTaskDone`, `setPeriodicTaskLastDone`, `formatPeriodicTasksReport`
 - **`pwa-notifications.ts`**:
-  - Types: `NotificationPreferences`, `DispatchableAlert`, `NotificationPermissionState`
+  - Types: `NotificationPreferences`, `DispatchableAlert`, `NotificationPermissionState`, `NotificationLaunchTarget`, `PushDispatchSubscription`, `PlannedPushMessage`
   - Constants: `NOTIFICATION_PREFS_STORAGE_KEY`
-  - Functions: `createDefaultNotificationPreferences`, `normalizeNotificationPreferences`, `readNotificationPreferences`, `saveNotificationPreferences`, `extractDispatchableAlerts`, `getNewlyTriggeredAlerts`, `playAlertSound`, `triggerDeviceVibration`, `getNotificationPermissionState`, `requestSystemNotificationPermission`, `showSystemNotification`, `urlBase64ToUint8Array`, `subscribeToWebPush`, `isStandalonePwa`, `isIosDevice`
+  - Functions: `createDefaultNotificationPreferences`, `normalizeNotificationPreferences`, `readNotificationPreferences`, `saveNotificationPreferences`, `extractDispatchableAlerts`, `getNewlyTriggeredAlerts`, `playAlertSound`, `triggerDeviceVibration`, `getNotificationPermissionState`, `requestSystemNotificationPermission`, `showSystemNotification`, `urlBase64ToUint8Array`, `subscribeToWebPush`, `isStandalonePwa`, `isIosDevice`, `buildNotificationTargetUrl`, `parseNotificationLaunchUrl`, `buildPushDispatchPlan`
 - **`reminders-engine.ts`**:
   - Types: `ReminderPriority`, `ReminderTargetShift`, `ReminderActionTarget`, `ManualReminder`, `AutoReminder`, `SuggestedReminder`, `NotificationsTabId`, `NotificationsSummary`
   - Functions: `normalizeManualReminders`, `rollOverManualReminders`, `normalizeDismissedSuggestions`, `getNextShiftAndDate`, `createManualReminder`, `toggleManualReminder`, `deleteManualReminder`, `getVisibleManualReminders`, `buildAutomaticReminders`, `buildSuggestedReminders`, `buildNotificationsSummary`, `getDefaultNotificationsTab`

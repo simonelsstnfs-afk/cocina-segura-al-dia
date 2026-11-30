@@ -9,8 +9,8 @@ Standalone Node/Nitro server layer (`importProtection`-guarded against client bu
 - **`timezone.ts`**: `getCanaryNow` returning `{ dateKey, hours, minutes, totalMinutes }` formatted in `Atlantic/Canary`.
 - **`uploads.ts`**: `getUploadsDir`, `validateUploadPathSegments`, `parseDataUrlImage`, `saveIncidentImage`, `readIncidentImage` storing JPEG/PNG/WebP evidence under `<UPLOADS_DIR>/<kitchenId>/<YYYY-MM>/<uuid>.<ext>`.
 - **`realtime.ts`**: `subscribeKitchenEvents`, `broadcastKitchenState`, `broadcastAccessLog` for SSE (`EventSource`) sync.
-- **`push.ts`**: `getVapidPublicKey`, `sendPushToSubscriptions`, `sendTestPushForUser`, `runPushTick`, `startPushScheduler` (runs every 5 minutes, evaluates `buildNotificationsSummary` in `Atlantic/Canary`, and sends deduplicated push alerts only to the on-duty chef role).
-- **`api-router.ts`**: `handleApiRequest` dispatching `/api/health`, `/api/auth/*`, `/api/kitchen/*`, `/api/uploads/*`, and `/api/push/*`.
+- **`push.ts`**: `getVapidPublicKey`, `sendPushToSubscriptions`, `sendTestPushForUser`, `runPushTick`, `startPushScheduler` (runs every 60 seconds with non-overlapping tick guard, evaluates `buildNotificationsSummary` in `Atlantic/Canary` across all overlapping active shifts, builds `buildPushDispatchPlan` covering `urgentAlerts` + due `manualReminders` + daily overdue periodic summary, and dispatches deduplicated Web Push honoring per-device `enabled` and `critical_only` preferences).
+- **`api-router.ts`**: `handleApiRequest` dispatching `/api/health`, `/api/auth/*`, `/api/kitchen/*`, `/api/uploads/*`, and `/api/push/*` (`/public-key`, `/subscribe`, `/preferences`, `/test`).
 
 ## Invariants
 - Never imported from browser/client modules (enforced by TanStack Start `importProtection` for `**/server/**`).
