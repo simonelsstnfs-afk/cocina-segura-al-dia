@@ -1,0 +1,22 @@
+# `src/server`
+
+## Overview
+Standalone Node/Nitro server layer (`importProtection`-guarded against client bundling) powering authentication, PostgreSQL 16 persistence, SSE real-time sync, authenticated disk photo storage, admin user/password management, and schedule-aware VAPID Web Push in `Atlantic/Canary`.
+
+## Interface
+- **`db.ts`**: `getSql`, `isDatabaseConfigured`, `ensureSchema` (idempotently creates `app_users`, `app_sessions`, `kitchens`, `kitchen_members`, `kitchen_join_attempts`, `kitchen_state`, `shift_records`, `kitchen_access_logs`, `push_subscriptions`, `push_delivery_log`).
+- **`auth.ts`**: `hashPassword`, `verifyPassword` (`scrypt` + `timingSafeEqual`), `generateTemporaryPassword`, `createUserSession`, `deleteUserSession`, `revokeAllUserSessions`, `requireAuthUser`, `buildSessionCookie`, `buildClearSessionCookie`, `checkLoginRateLimit`, `recordLoginAttempt`.
+- **`timezone.ts`**: `getCanaryNow` returning `{ dateKey, hours, minutes, totalMinutes }` formatted in `Atlantic/Canary`.
+- **`uploads.ts`**: `getUploadsDir`, `validateUploadPathSegments`, `parseDataUrlImage`, `saveIncidentImage`, `readIncidentImage` storing JPEG/PNG/WebP evidence under `<UPLOADS_DIR>/<kitchenId>/<YYYY-MM>/<uuid>.<ext>`.
+- **`realtime.ts`**: `subscribeKitchenEvents`, `broadcastKitchenState`, `broadcastAccessLog` for SSE (`EventSource`) sync.
+- **`push.ts`**: `getVapidPublicKey`, `sendPushToSubscriptions`, `sendTestPushForUser`, `runPushTick`, `startPushScheduler` (runs every 5 minutes, evaluates `buildNotificationsSummary` in `Atlantic/Canary`, and sends deduplicated push alerts only to the on-duty chef role).
+- **`api-router.ts`**: `handleApiRequest` dispatching `/api/health`, `/api/auth/*`, `/api/kitchen/*`, `/api/uploads/*`, and `/api/push/*`.
+
+## Invariants
+- Never imported from browser/client modules (enforced by TanStack Start `importProtection` for `**/server/**`).
+- Path traversal is strictly rejected in `validateUploadPathSegments` (`UUID` kitchen ID + `YYYY-MM` + `<uuid>.<ext>`).
+- Non-admin members cannot alter `kitchenConfig`, `suppliersState`, or rewrite past `shift_records` / `history`.
+- Only `kitchen.createdBy` (`isAdmin`) can inspect `access-logs`, list members, create member accounts, or reset member passwords.
+
+## Verification
+- Run: `npm.cmd test` (`src/test/server-standalone.test.ts`)

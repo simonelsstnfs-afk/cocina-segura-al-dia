@@ -75,7 +75,19 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        echo '30 3 * * * pg_dump -h postgres -U "$$POSTGRES_USER" "$$POSTGRES_DB" | gzip > /backups/db_$$(date +%F).sql.gz && tar -czf /backups/uploads_$$(date +%F).tar.gz -C / uploads && find /backups -type f -mtime +30 -delete' | crontab - && crond -f -l 8
+        cat <<'EOF' > /tmp/backup.sh
+        #!/bin/sh
+        set -e
+        STAMP=$$(date +%F_%H-%M)
+        pg_dump -h postgres -U "$${POSTGRES_USER}" "$${POSTGRES_DB}" | gzip > "/backups/db_$${STAMP}.sql.gz"
+        tar -czf "/backups/uploads_$${STAMP}.tar.gz" -C / uploads
+        find /backups -type f -mtime +30 -delete
+        echo "[backup] OK $${STAMP}"
+        EOF
+        chmod +x /tmp/backup.sh
+        echo "30 3 * * * /tmp/backup.sh" | crontab -
+        sleep 10 && /tmp/backup.sh || true
+        crond -f -l 8
     networks:
       - cocina_appcc_net
 

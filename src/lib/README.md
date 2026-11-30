@@ -1,7 +1,7 @@
 # `src/lib`
 
 ## Overview
-Core domain logic, Supabase synchronization helpers, error-reporting utilities, and UI class-name helpers for `cocina-segura-al-dia`. Pure domain rules for APPCC food-safety controls (`appcc-data.ts`), chef scheduling (`kitchen-schedule.ts`), and supplier orders (`kitchen-orders.ts`) are separated from Supabase persistence (`kitchen-sync.ts`) and runtime error handling (`error-capture.ts`, `error-page.ts`, `lovable-error-reporting.ts`).
+Core domain logic, standalone REST/SSE synchronization helpers, cookie session client, error-capture utilities, and UI class-name helpers for `cocina-segura-al-dia`. Pure domain rules for APPCC food-safety controls (`appcc-data.ts`), chef scheduling (`kitchen-schedule.ts`), and supplier orders (`kitchen-orders.ts`) are separated from API persistence (`kitchen-sync.ts`, `auth-client.ts`, `offline-cache.ts`) and runtime error handling (`error-capture.ts`, `error-page.ts`).
 
 ## Interface
 - **`appcc-data.ts`**:
@@ -28,14 +28,15 @@ Core domain logic, Supabase synchronization helpers, error-reporting utilities, 
 - **`date-keys.ts`**:
   - Functions: `parseDateKeyStrict`, `isValidDateKey`, `formatDateKeyLocal`, `addDaysToDateKeyStrict`, `daysBetweenDateKeysStrict`, `getWeekdayFromDateKeyStrict`
 - **`kitchen-sync.ts`**:
-  - Types & Errors: `KitchenInfo`, `AccessEventType`, `KitchenAccessLog`, `KitchenRemoteState`, `KitchenSyncConflictError`
-  - Functions: `formatUserIdentity`, `normalizeDraftForDay`, `normalizeHistoryList`, `applyPeriodicTaskLastDoneToDraft`, `applyJarsUpdateToDraft`, `applyShowCookingUpdateToDraft`, `mergeShiftHistories`, `mergeDailyDrafts`, `fetchUserKitchen`, `fetchKitchenById`, `isKitchenMainAdmin`, `logKitchenAccess`, `fetchKitchenAccessLogs`, `createSharedKitchen`, `joinSharedKitchen`, `fetchKitchenState`, `saveKitchenState`, `signOutCleanly`
+  - Types & Errors: `KitchenInfo`, `KitchenMember`, `AccessEventType`, `KitchenAccessLog`, `KitchenRemoteState`, `KitchenSyncConflictError`
+  - Functions: `formatUserIdentity`, `normalizeDraftForDay`, `normalizeHistoryList`, `applyPeriodicTaskLastDoneToDraft`, `applyJarsUpdateToDraft`, `applyShowCookingUpdateToDraft`, `mergeShiftHistories`, `mergeDailyDrafts`, `fetchUserKitchen`, `fetchKitchenById`, `isKitchenMainAdmin`, `logKitchenAccess`, `fetchKitchenAccessLogs`, `createSharedKitchen`, `joinSharedKitchen`, `fetchKitchenState`, `uploadIncidentPhoto`, `saveKitchenState`, `fetchKitchenMembers`, `adminCreateKitchenMember`, `adminResetMemberPassword`, `signOutCleanly`
+- **`auth-client.ts`**:
+  - Types & Constants: `AppUser`, `AUTH_CHANGE_EVENT`
+  - Functions: `fetchCurrentUser`, `signInWithPassword`, `signUpWithPassword`, `changeOwnPassword`, `signOutAccount`
 - **`error-capture.ts`**:
   - Functions: `describeError`, `consumeLastCapturedError`
 - **`error-page.ts`**:
   - Functions: `renderErrorPage`
-- **`lovable-error-reporting.ts`**:
-  - Functions: `reportLovableError`
 - **`periodic-tasks.ts`**:
   - Types: `PeriodicGroupId`, `PeriodicCadence`, `PeriodicStatusKind`, `PeriodicTaskRecord`, `PeriodicTasksMap`, `PeriodicTaskSpec`, `PeriodicGroupInput`, `EvaluatedPeriodicTask`
   - Constants: `PERIODIC_UPCOMING_WINDOW_DAYS`, `PERIODIC_GROUP_META`
@@ -54,10 +55,10 @@ Core domain logic, Supabase synchronization helpers, error-reporting utilities, 
 - **`audit-history.ts`**:
   - Types: `AuditHistoryFilter`, `EquipmentReincidence`, `AuditHistorySummary`
   - Functions: `createDefaultAuditFilter`, `extractRecordDateKey`, `extractEquipmentNameFromOutOfRange`, `extractReadingFromOutOfRange`, `recordHasIncident`, `filterAuditHistory`, `computeEquipmentReincidence`, `summarizeAuditHistory`, `buildAuditRangeReport`
-- **`local-dev-mode.ts`**:
-  - Types: `LocalDevRole`, `LocalSaveResult`
-  - Constants: `SCHEDULE_STORAGE_KEY`, `LOCAL_DEV_ROLE_STORAGE_KEY`, `PENDING_SYNC_STORAGE_KEY`, `CACHED_KITCHEN_STORAGE_KEY`, `LOCAL_DEV_USER`, `LOCAL_DEV_SOUS_CHEF_USER`, `LOCAL_DEV_KITCHEN`, `LOCAL_DEV_ACCESS_LOGS`
-  - Functions: `isLocalDevMode`, `getLocalDevRole`, `setLocalDevRole`, `getLocalDevUser`, `readLocalSchedule`, `stripHistoryPhotosForLocalCache`, `saveLocalDevState`, `readPendingSyncFlag`, `writePendingSyncFlag`, `readCachedKitchen`, `writeCachedKitchen`
+- **`offline-cache.ts`**:
+  - Types: `CachedUser`, `LocalSaveResult`
+  - Constants: `SCHEDULE_STORAGE_KEY`, `PENDING_SYNC_STORAGE_KEY`, `CACHED_KITCHEN_STORAGE_KEY`, `CACHED_USER_STORAGE_KEY`
+  - Functions: `readLocalSchedule`, `stripHistoryPhotosForLocalCache`, `saveLocalCacheState`, `readPendingSyncFlag`, `writePendingSyncFlag`, `readCachedKitchen`, `writeCachedKitchen`, `readCachedUser`, `writeCachedUser`
 - **`utils.ts`**:
   - Functions: `cn`
 
@@ -73,23 +74,17 @@ Core domain logic, Supabase synchronization helpers, error-reporting utilities, 
 - **Stable checklist keys and camera bounds (`kitchen-config.ts:resolveChecklistGroups`, `kitchen-config.ts:normalizeKitchenConfig`)**: Built-in tasks preserve stable `itemKeys` (`${group.id}:${idx}`), custom tasks prefix `"custom:"`, and custom cameras prefix `"custom_cam:"` with `min < max` in `[-60, 150]`.
 - **Periodic cadence & reminder rules (`periodic-tasks.ts:PERIODIC_UPCOMING_WINDOW_DAYS`, `reminders-engine.ts:buildAutomaticReminders`, `timeline-blocks.ts:resolveTimelineBlocks`)**: Upcoming periodic window is `2` days; periodic groups are always forced into `"tarde_revision"` in `resolveTimelineBlocks`; `buildAutomaticReminders` suppresses `"auto-show-cooking"` when `"checkQuincenal:4"` is emitted.
 - **Suppliers log cap (`suppliers-data.ts:normalizeSuppliersState`)**: Caps `purchaseLog` at `MAX_PURCHASE_LOG_ENTRIES` (`300`) and validates amounts in `[0, 1_000_000]`.
-- **Local dev mode gate (`local-dev-mode.ts:isLocalDevMode`)**: Active only when `import.meta.env.DEV && import.meta.env.MODE !== "test" && import.meta.env["VITE_LOCAL_DEV"] === "true"`.
-- **Error capture TTL and bounds (`error-capture.ts:consumeLastCapturedError`, `error-capture.ts:describeError`)**: `lastCapturedError` expires after `TTL_MS` (`5_000` ms) and is cleared on read; `describeError` traverses at most `CAUSE_DEPTH_LIMIT` (`5`) causes and truncates output to `DESCRIPTION_LENGTH_LIMIT` (`8_000`) characters.
-
-## Side Effects
-- **Supabase RPC, database queries, and auth (`kitchen-sync.ts`)**:
-  - Reads `kitchens` (`fetchUserKitchen`), `kitchen_access_logs` (`fetchKitchenAccessLogs`), and `kitchen_state` (`fetchKitchenState`).
-  - Inserts into `kitchen_access_logs` (`logKitchenAccess`), updates `kitchen_state` (`saveKitchenState`), and invokes RPCs `create_kitchen` (`createSharedKitchen`) and `join_kitchen` (`joinSharedKitchen`).
-  - Cancels/clears React Query cache and calls `supabase.auth.signOut()` (`signOutCleanly`).
+- **API queries, auth, uploads, and user management (`kitchen-sync.ts`, `auth-client.ts`)**:
+  - Talks via `fetch(..., { credentials: "include" })` to `/api/auth/*`, `/api/kitchen/*`, and `/api/uploads`.
+  - Automatically promotes offline Base64 incident images (`data:image/...`) to `/api/uploads/...` during `saveKitchenState`.
+  - Clears React Query cache and invokes `/api/auth/logout` (`signOutCleanly`).
 - **PWA notifications, audio, vibration, and push (`pwa-notifications.ts`)**:
   - Reads/writes `window.localStorage` (`"appcc_notification_prefs"`), plays synthesized Web Audio tones (`AudioContext`), triggers `navigator.vibrate`, requests `Notification.requestPermission()`, displays notifications, and subscribes via `navigator.serviceWorker.ready` / `PushManager`.
-- **Local dev persistence (`local-dev-mode.ts`)**:
-  - Reads/writes `window.localStorage` keys `"appcc_draft"`, `"appcc"`, `SCHEDULE_STORAGE_KEY`, and `LOCAL_DEV_ROLE_STORAGE_KEY`.
+- **Offline cache persistence (`offline-cache.ts`)**:
+  - Reads/writes `window.localStorage` keys `"appcc_draft"`, `"appcc"`, `SCHEDULE_STORAGE_KEY`, `PENDING_SYNC_STORAGE_KEY`, `CACHED_KITCHEN_STORAGE_KEY`, and `CACHED_USER_STORAGE_KEY`.
 - **Global error hooks and `console.error` monkey-patch (`error-capture.ts`)**:
   - On module load, wraps `console.error` to record `Error` instances in module-level `lastCapturedError` and expand `Error` arguments with `describeError`.
   - When `globalThis.addEventListener` is a function, registers global `"error"` and `"unhandledrejection"` listeners that record thrown values.
-- **Editor telemetry forwarding (`lovable-error-reporting.ts:reportLovableError`)**:
-  - When `window` is defined, invokes optional `window.__lovableEvents?.captureException` and `window.__lovableReportRuntimeError` hooks.
 
 ## Verification
 - Run: `npm test`
