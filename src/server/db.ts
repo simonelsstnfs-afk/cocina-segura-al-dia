@@ -1,0 +1,176 @@
+import postgres from "postgres";
+
+export type DbSql = postgres.Sql;
+
+let _sql: DbSql | null = null;
+let _schemaPromise: Promise<void> | null = null;
+
+export function isDatabaseConfigured(): boolean {
+  return Boolean(process.env["DATABASE_URL"]?.trim());
+}
+
+export function getSql(): DbSql {
+  if (_sql) return _sql;
+  const databaseUrl = process.env["DATABASE_URL"]?.trim();
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL no está configurada en el entorno del servidor.");
+  }
+  _sql = postgres(databaseUrl, {
+    max: 10,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    onnotice: () => {
+      // Silence PostgreSQL IF NOT EXISTS notices in container logs
+    },
+  });
+  return _sql;
+}
+
+export async function ensureSchema(): Promise<void> {
+  if (!_schemaPromise) {
+    _schemaPromise = applySchema(getSql()).catch((err) => {
+      _schemaPromise = null;
+      throw err;
+    });
+  }
+  return _schemaPromise;
+}
+
+async function applySchema(sql: DbSql): Promise<void> {
+  await sql.unsafe(`
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+    CREATE OR REPLACE FUNCTION public.generate_kitchen_invite_code()
+    RETURNS text
+    LANGUAGE plpgsql
+    VOLATILE
+    AS $$
+    DECLARE
+      _alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      _bytes bytea := gen_random_bytes(10);
+      _raw text := '';
+      _i int;
+    BEGIN
+      FOR _i IN 0..9 LOOP
+        _raw := _raw || substr(_alphabet, (get_byte(_bytes, _i) % length(_alphabet)) + 1, 1);
+      END LOOP;
+      RETURN substr(_raw, 1, 4) || '-' || substr(_raw, 5, 4) || '-' || substr(_raw, 9, 2);
+    END $$;
+
+    CREATE TABLE IF NOT EXISTS public.app_users (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      email text NOT NULL UNIQUE,
+      full_name text NOT NULL,
+      password_hash text NOT NULL,
+      must_change_password boolean NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    ALTER TABLE public.app_users
+      ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
+
+    CREATE TABLE IF NOT EXISTS public.app_sessions (
+      token_hash text PRIMARY KEY,
+      user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS app_sessions_user_idx
+      ON public.app_sessions (user_id);
+
+    CREATE INDEX IF NOT EXISTS app_sessions_expires_idx
+      ON public.app_sessions (expires_at);
+
+    CREATE TABLE IF NOT EXISTS public.kitchens (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      name text NOT NULL DEFAULT 'Cocina Principal',
+      invite_code text NOT NULL UNIQUE DEFAULT public.generate_kitchen_invite_code(),
+      created_by uuid NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS public.kitchen_join_attempts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+      attempted_at timestamptz NOT NULL DEFAULT now(),
+      success boolean NOT NULL DEFAULT false
+    );
+
+    CREATE INDEX IF NOT EXISTS kitchen_join_attempts_user_time_idx
+      ON public.kitchen_join_attempts (user_id, attempted_at DESC);
+
+    CREATE TABLE IF NOT EXISTS public.kitchen_members (
+      kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+      role text NOT NULL DEFAULT 'segundo' CHECK (role IN ('admin', 'segundo')),
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (kitchen_id, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS kitchen_members_user_idx
+      ON public.kitchen_members (user_id, kitchen_id);
+
+    CREATE TABLE IF NOT EXISTS public.kitchen_state (
+      kitchen_id uuid PRIMARY KEY REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      draft jsonb NOT NULL DEFAULT '{}'::jsonb,
+      history jsonb NOT NULL DEFAULT '[]'::jsonb,
+      schedule jsonb NOT NULL DEFAULT '{}'::jsonb,
+      updated_by uuid REFERENCES public.app_users(id) ON DELETE SET NULL,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS public.shift_records (
+      id text PRIMARY KEY,
+      kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      date_key date NOT NULL,
+      signed_at timestamptz NOT NULL DEFAULT now(),
+      turno text NOT NULL CHECK (turno IN ('manana', 'tarde', 'cierre')),
+      signer_name text NOT NULL,
+      account_label text,
+      progress_label text NOT NULL,
+      corrective_action text NOT NULL DEFAULT '',
+      out_of_range jsonb NOT NULL DEFAULT '[]'::jsonb,
+      photo_path text,
+      photo_name text,
+      payload jsonb NOT NULL DEFAULT '{}'::jsonb
+    );
+
+    CREATE INDEX IF NOT EXISTS shift_records_kitchen_date_idx
+      ON public.shift_records (kitchen_id, date_key DESC, signed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS public.kitchen_access_logs (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+      user_label text NOT NULL,
+      event_type text NOT NULL CHECK (event_type IN ('entrada', 'salida')),
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE INDEX IF NOT EXISTS kitchen_access_logs_kitchen_created_idx
+      ON public.kitchen_access_logs (kitchen_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+      chef_role text CHECK (chef_role IN ('jefe', 'segundo')),
+      endpoint text NOT NULL UNIQUE,
+      p256dh text NOT NULL,
+      auth text NOT NULL,
+      user_agent text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE INDEX IF NOT EXISTS push_subscriptions_kitchen_idx
+      ON public.push_subscriptions (kitchen_id, user_id);
+
+    CREATE TABLE IF NOT EXISTS public.push_delivery_log (
+      dedup_key text PRIMARY KEY,
+      kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
+      sent_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+}

@@ -1,0 +1,19 @@
+CÓDIGO FUENTE COMPLETO — COCINA SEGURA AL DÍA
+
+Las cuatro partes están reunidas en un solo proyecto:
+1. Base de datos y reglas: drizzle/ y src/lib/.
+2. Sincronización y pantallas: src/hooks/, src/routes/, src/router.tsx, src/start.ts y src/server.ts.
+3. Controles en pantalla: src/components/.
+4. Estilos y configuración: src/styles.css y configuración de la raíz.
+
+Para comenzar:
+1. Extrae el ZIP.
+2. Instala Bun y ejecuta bun install en esta carpeta.
+3. Copia .env.example a .env y configura tu conexión a Lovable Cloud.
+4. Ejecuta bun run dev.
+
+Pruebas de las reglas: bun run test.
+
+No tiene contraseña. Incluye el código actual y las migraciones disponibles, no los registros guardados ni las cuentas.
+No contiene claves privadas, archivos .env reales, dependencias instaladas ni resultados de compilación.
+El funcionamiento compartido requiere la conexión a Lovable Cloud y su configuración de acceso.

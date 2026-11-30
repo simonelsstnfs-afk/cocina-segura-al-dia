@@ -1,0 +1,11 @@
+node_modules
+.output
+.wrangler
+.git
+.env
+.env.local
+.env.*.local
+deploy/.env.production
+*.log
+coverage
+2026-11-28_DRIFT_REPORT.md

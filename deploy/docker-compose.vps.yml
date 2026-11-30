@@ -1,0 +1,90 @@
+# Stack autónomo para Hostinger VPS (PostgreSQL 16 + App Nitro/Node + Backup diario + Traefik HTTPS)
+# Uso con imagen publicada en GHCR:
+#   docker compose -f deploy/docker-compose.vps.yml --env-file deploy/.env.production up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cocina-appcc-db
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cocina_appcc}
+      POSTGRES_USER: ${POSTGRES_USER:-appcc_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configura POSTGRES_PASSWORD}
+      TZ: ${TZ:-Atlantic/Canary}
+    volumes:
+      - appcc_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appcc_user} -d ${POSTGRES_DB:-cocina_appcc}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cocina_appcc_net
+
+  cocina-appcc:
+    image: ghcr.io/simonelsstnfs-afk/cocina-segura-al-dia:latest
+    container_name: cocina-appcc-web
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      TZ: ${TZ:-Atlantic/Canary}
+      UPLOADS_DIR: /app/uploads
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://cocina.srv1711200.hstgr.cloud}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-appcc_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cocina_appcc}
+      SESSION_SECRET: ${SESSION_SECRET:?Configura SESSION_SECRET}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@cocina.srv1711200.hstgr.cloud}
+    volumes:
+      - appcc_uploads:/app/uploads
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=cocina_appcc_net"
+      - "traefik.http.routers.cocina-appcc.rule=Host(`${APP_HOST:-cocina.srv1711200.hstgr.cloud}`)"
+      - "traefik.http.routers.cocina-appcc.entrypoints=websecure"
+      - "traefik.http.routers.cocina-appcc.tls=true"
+      - "traefik.http.routers.cocina-appcc.tls.certresolver=letsencrypt"
+      - "traefik.http.services.cocina-appcc.loadbalancer.server.port=3000"
+    networks:
+      - cocina_appcc_net
+
+  backup:
+    image: postgres:16-alpine
+    container_name: cocina-appcc-backup
+    restart: unless-stopped
+    mem_limit: 64m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Atlantic/Canary}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Configura POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-cocina_appcc}
+      POSTGRES_USER: ${POSTGRES_USER:-appcc_user}
+    volumes:
+      - appcc_uploads:/uploads:ro
+      - appcc_backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo '30 3 * * * pg_dump -h postgres -U "$$POSTGRES_USER" "$$POSTGRES_DB" | gzip > /backups/db_$$(date +%F).sql.gz && tar -czf /backups/uploads_$$(date +%F).tar.gz -C / uploads && find /backups -type f -mtime +30 -delete' | crontab - && crond -f -l 8
+    networks:
+      - cocina_appcc_net
+
+networks:
+  cocina_appcc_net:
+    name: cocina_appcc_net
+    driver: bridge
+
+volumes:
+  appcc_pgdata:
+  appcc_uploads:
+  appcc_backups:

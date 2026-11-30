@@ -1,0 +1,6 @@
+# Alternativa si en tu VPS usas Caddy como reverse proxy (HTTPS automático Let's Encrypt)
+
+appcc.tu-dominio.com {
+    encode gzip zstd
+    reverse_proxy 127.0.0.1:3010
+}

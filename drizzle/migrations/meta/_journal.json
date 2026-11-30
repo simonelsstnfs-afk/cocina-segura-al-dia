@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1795777863288,
+      "tag": "0000_shared_kitchen",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795780775435,
+      "tag": "0001_create_kitchen_access_logs",
+      "breakpoints": true
+    }
+  ]
+}
