@@ -130,6 +130,16 @@ async function applySchema(sql: DbSql): Promise<void> {
     CREATE INDEX IF NOT EXISTS kitchen_join_attempts_user_time_idx
       ON public.kitchen_join_attempts (user_id, attempted_at DESC);
 
+    CREATE TABLE IF NOT EXISTS public.auth_rate_limits (
+      id bigserial PRIMARY KEY,
+      action text NOT NULL,
+      scope_key text NOT NULL,
+      attempted_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE INDEX IF NOT EXISTS auth_rate_limits_lookup_idx
+      ON public.auth_rate_limits (action, scope_key, attempted_at DESC);
+
     CREATE TABLE IF NOT EXISTS public.kitchen_members (
       kitchen_id uuid NOT NULL REFERENCES public.kitchens(id) ON DELETE CASCADE,
       user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,

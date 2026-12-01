@@ -1,4 +1,4 @@
-const CACHE_NAME = "appcc-cocina-v4";
+const CACHE_NAME = "appcc-cocina-v5";
 const CORE_ASSETS = [
   "/manifest.webmanifest",
   "/icons/icon-192.png",
@@ -53,7 +53,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (response.ok && url.pathname !== "/reset-password") {
             const copy = response.clone();
             const cacheKey = url.pathname === "/" ? "/" : url.pathname;
             void caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy));

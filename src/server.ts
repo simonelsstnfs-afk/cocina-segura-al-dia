@@ -3,6 +3,7 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handleApiRequest } from "./server/api-router";
+import { applySecurityHeaders } from "./server/auth";
 import { startPushScheduler } from "./server/push";
 
 type ServerEntry = {
@@ -57,21 +58,28 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureScheduler();
+    let isApi = false;
     try {
       const url = new URL(request.url);
-      if (url.pathname.startsWith("/api/")) {
-        return await handleApiRequest(request);
+      isApi = url.pathname.startsWith("/api/");
+      if (isApi) {
+        return applySecurityHeaders(request, await handleApiRequest(request), true);
       }
 
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+      return applySecurityHeaders(request, normalized, false);
     } catch (error) {
       console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      return applySecurityHeaders(
+        request,
+        new Response(renderErrorPage(), {
+          status: 500,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+        isApi,
+      );
     }
   },
 };

@@ -4,6 +4,8 @@ import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { changeOwnPassword, fetchCurrentUser } from "@/lib/auth-client";
 
+const MIN_PASSWORD_LENGTH = 10;
+
 export const Route = createFileRoute("/reset-password")({
   ssr: false,
   beforeLoad: async () => {
@@ -35,14 +37,19 @@ export const Route = createFileRoute("/reset-password")({
 function ResetPasswordPage() {
   const { user } = Route.useRouteContext();
   const navigate = useNavigate();
+  const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (password.length < 6) {
-      toast.error("La nueva contraseña debe tener al menos 6 caracteres.");
+    if (!user.mustChangePassword && !currentPassword) {
+      toast.error("Introduce tu contraseña actual.");
+      return;
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      toast.error(`La nueva contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`);
       return;
     }
     if (password !== confirmPassword) {
@@ -51,7 +58,7 @@ function ResetPasswordPage() {
     }
     setBusy(true);
     try {
-      await changeOwnPassword(password);
+      await changeOwnPassword(password, user.mustChangePassword ? undefined : currentPassword);
       toast.success("Contraseña actualizada ✓");
       void navigate({ to: "/", replace: true });
     } catch (err) {
@@ -79,13 +86,24 @@ function ResetPasswordPage() {
           <p className="text-xs text-muted-foreground">Cuenta: {user.email}</p>
 
           <form onSubmit={handleSubmit} className="space-y-3">
+            {!user.mustChangePassword && (
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Contraseña actual"
+                className="appcc-input"
+              />
+            )}
             <input
               type="password"
               required
               autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Nueva contraseña (mínimo 6 caracteres)"
+              placeholder={`Nueva contraseña (mínimo ${MIN_PASSWORD_LENGTH} caracteres)`}
               className="appcc-input"
             />
             <input

@@ -34,8 +34,8 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
   - Types: `DailyRecordGroupSnapshot`, `DailyArchiveRecord`
   - Functions: `buildDailyArchiveSnapshot`, `hasDailyArchiveActivity`, `normalizeDailyArchiveRecord`, `buildOnDemandSanidadReport`, `buildOnDemandSanidadCsv`
 - **`auth-client.ts`**:
-  - Types & Constants: `AppUser`, `AUTH_CHANGE_EVENT`
-  - Functions: `fetchCurrentUser`, `signInWithPassword`, `signUpWithPassword`, `changeOwnPassword`, `signOutAccount`
+  - Types & Constants: `AppUser`, `AuthConfig`, `AUTH_CHANGE_EVENT`
+  - Functions: `fetchAuthConfig`, `fetchCurrentUser`, `signInWithPassword`, `signUpWithPassword`, `changeOwnPassword`, `signOutAccount`
 - **`error-capture.ts`**:
   - Functions: `describeError`, `consumeLastCapturedError`
 - **`error-page.ts`**:
@@ -47,7 +47,7 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
 - **`pwa-notifications.ts`**:
   - Types: `NotificationPreferences`, `DispatchableAlert`, `NotificationPermissionState`, `NotificationLaunchTarget`, `PushDispatchSubscription`, `PlannedPushMessage`
   - Constants: `NOTIFICATION_PREFS_STORAGE_KEY`
-  - Functions: `createDefaultNotificationPreferences`, `normalizeNotificationPreferences`, `readNotificationPreferences`, `saveNotificationPreferences`, `extractDispatchableAlerts`, `getNewlyTriggeredAlerts`, `playAlertSound`, `triggerDeviceVibration`, `getNotificationPermissionState`, `requestSystemNotificationPermission`, `showSystemNotification`, `urlBase64ToUint8Array`, `subscribeToWebPush`, `isStandalonePwa`, `isIosDevice`, `buildNotificationTargetUrl`, `parseNotificationLaunchUrl`, `buildPushDispatchPlan`
+  - Functions: `createDefaultNotificationPreferences`, `normalizeNotificationPreferences`, `readNotificationPreferences`, `saveNotificationPreferences`, `extractDispatchableAlerts`, `getNewlyTriggeredAlerts`, `playAlertSound`, `triggerDeviceVibration`, `getNotificationPermissionState`, `requestSystemNotificationPermission`, `showSystemNotification`, `urlBase64ToUint8Array`, `subscribeToWebPush`, `unsubscribeFromWebPush`, `isStandalonePwa`, `isIosDevice`, `buildNotificationTargetUrl`, `parseNotificationLaunchUrl`, `buildPushDispatchPlan`
 - **`reminders-engine.ts`**:
   - Types: `ReminderPriority`, `ReminderTargetShift`, `ReminderActionTarget`, `ManualReminder`, `AutoReminder`, `SuggestedReminder`, `NotificationsTabId`, `NotificationsSummary`
   - Functions: `normalizeManualReminders`, `rollOverManualReminders`, `normalizeDismissedSuggestions`, `getNextShiftAndDate`, `createManualReminder`, `toggleManualReminder`, `deleteManualReminder`, `getVisibleManualReminders`, `buildAutomaticReminders`, `buildSuggestedReminders`, `buildNotificationsSummary`, `getDefaultNotificationsTab`
@@ -61,7 +61,7 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
 - **`offline-cache.ts`**:
   - Types: `CachedUser`, `LocalSaveResult`
   - Constants: `SCHEDULE_STORAGE_KEY`, `PENDING_SYNC_STORAGE_KEY`, `LAST_SYNCED_DRAFT_STORAGE_KEY`, `CACHED_KITCHEN_STORAGE_KEY`, `CACHED_USER_STORAGE_KEY`
-  - Functions: `readLocalSchedule`, `stripHistoryPhotosForLocalCache`, `saveLocalCacheState`, `readPendingSyncFlag`, `writePendingSyncFlag`, `readCachedKitchen`, `writeCachedKitchen`, `readCachedUser`, `writeCachedUser`, `readLastSyncedDraft`, `writeLastSyncedDraft`
+  - Functions: `readLocalSchedule`, `stripHistoryPhotosForLocalCache`, `saveLocalCacheState`, `readPendingSyncFlag`, `writePendingSyncFlag`, `readCachedKitchen`, `writeCachedKitchen`, `readCachedUser`, `writeCachedUser`, `readLastSyncedDraft`, `writeLastSyncedDraft`, `clearAllLocalSessionCaches`
 - **`utils.ts`**:
   - Functions: `cn`
 

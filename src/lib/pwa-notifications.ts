@@ -272,6 +272,24 @@ export async function subscribeToWebPush(
   }
 }
 
+/** Unsubscribes the current browser device from Web Push and returns its previous endpoint if any. */
+export async function unsubscribeFromWebPush(): Promise<string | null> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return null;
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg?.pushManager) return null;
+    const existing = await reg.pushManager.getSubscription();
+    if (!existing) return null;
+    const endpoint = existing.endpoint || null;
+    await existing.unsubscribe();
+    return endpoint;
+  } catch {
+    return null;
+  }
+}
+
 export function isStandalonePwa(): boolean {
   if (typeof window === "undefined") return false;
   const nav = window.navigator as Navigator & { standalone?: boolean };

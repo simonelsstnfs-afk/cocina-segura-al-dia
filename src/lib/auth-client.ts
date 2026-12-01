@@ -1,4 +1,5 @@
-import { readCachedUser, writeCachedUser } from "./offline-cache";
+import { clearAllLocalSessionCaches, readCachedUser, writeCachedUser } from "./offline-cache";
+import { unsubscribeFromWebPush } from "./pwa-notifications";
 
 export interface AppUser {
   id: string;
@@ -6,6 +7,18 @@ export interface AppUser {
   fullName: string;
   mustChangePassword: boolean;
 }
+
+export interface AuthConfig {
+  publicSignupEnabled: boolean;
+  requiresInviteCode: boolean;
+  minPasswordLength: number;
+}
+
+const DEFAULT_AUTH_CONFIG: AuthConfig = {
+  publicSignupEnabled: false,
+  requiresInviteCode: true,
+  minPasswordLength: 10,
+};
 
 export const AUTH_CHANGE_EVENT = "appcc-auth-changed";
 
@@ -39,6 +52,28 @@ async function parseErrorMessage(res: Response, fallback: string): Promise<strin
     // Ignore JSON parse errors
   }
   return fallback;
+}
+
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  try {
+    const res = await fetch("/api/auth/config", {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (!res.ok) return DEFAULT_AUTH_CONFIG;
+    const data = (await res.json()) as Partial<AuthConfig>;
+    return {
+      publicSignupEnabled: Boolean(data.publicSignupEnabled),
+      requiresInviteCode:
+        typeof data.requiresInviteCode === "boolean" ? data.requiresInviteCode : true,
+      minPasswordLength:
+        typeof data.minPasswordLength === "number" && data.minPasswordLength >= 6
+          ? data.minPasswordLength
+          : DEFAULT_AUTH_CONFIG.minPasswordLength,
+    };
+  } catch {
+    return DEFAULT_AUTH_CONFIG;
+  }
 }
 
 /** Fetches the currently authenticated user, falling back to local cache when offline or unreachable. */
@@ -128,12 +163,18 @@ export async function signUpWithPassword(
   email: string,
   password: string,
   fullName: string,
+  inviteCode?: string,
 ): Promise<AppUser> {
   const res = await fetch("/api/auth/register", {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email, password, fullName }),
+    body: JSON.stringify({
+      email,
+      password,
+      fullName,
+      ...(inviteCode?.trim() ? { inviteCode: inviteCode.trim().toUpperCase() } : {}),
+    }),
   });
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, "No se pudo crear la cuenta."));
@@ -146,12 +187,18 @@ export async function signUpWithPassword(
   return user;
 }
 
-export async function changeOwnPassword(newPassword: string): Promise<AppUser> {
+export async function changeOwnPassword(
+  newPassword: string,
+  currentPassword?: string,
+): Promise<AppUser> {
   const res = await fetch("/api/auth/change-password", {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ password: newPassword }),
+    body: JSON.stringify({
+      password: newPassword,
+      ...(currentPassword !== undefined ? { currentPassword } : {}),
+    }),
   });
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, "No se pudo actualizar la contraseña."));
@@ -166,13 +213,46 @@ export async function changeOwnPassword(newPassword: string): Promise<AppUser> {
 
 export async function signOutAccount(): Promise<void> {
   try {
+    const endpoint = await unsubscribeFromWebPush();
+    if (endpoint) {
+      await fetch("/api/push/unsubscribe", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint }),
+      }).catch(() => undefined);
+    }
+  } catch {
+    // Best-effort push cleanup
+  }
+
+  try {
     await fetch("/api/auth/logout", {
       method: "POST",
       credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: "{}",
     });
   } catch {
     // Clear local session cache even if offline
   }
-  writeCachedUser(null);
+
+  clearAllLocalSessionCaches();
+
+  if (typeof window !== "undefined" && "caches" in window) {
+    try {
+      const keys = await window.caches.keys();
+      await Promise.all(
+        keys.map(async (cacheKey) => {
+          const cache = await window.caches.open(cacheKey);
+          await cache.delete("/");
+          await cache.delete("/reset-password");
+        }),
+      );
+    } catch {
+      // Ignore cache API cleanup failures
+    }
+  }
+
   notifyAuthChanged();
 }

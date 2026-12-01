@@ -84,9 +84,12 @@ export function AppccAdminPanel({
     e.preventDefault();
     const cleanName = newName.trim();
     const cleanEmail = newEmail.trim();
-    const cleanPass = newPassword.trim();
     if (!cleanName || !cleanEmail) {
       toast.error("Indica el nombre y correo del compañero.");
+      return;
+    }
+    if (newPassword.length > 0 && newPassword.length < 10) {
+      toast.error("La contraseña manual debe tener al menos 10 caracteres.");
       return;
     }
     setBusyAction("create");
@@ -94,7 +97,7 @@ export function AppccAdminPanel({
       const res = await adminCreateKitchenMember(kitchenId, {
         fullName: cleanName,
         email: cleanEmail,
-        ...(cleanPass ? { password: cleanPass } : {}),
+        ...(newPassword.length > 0 ? { password: newPassword } : {}),
       });
       setIssuedCredential({
         fullName: res.member.fullName,
@@ -225,7 +228,7 @@ export function AppccAdminPanel({
               type="text"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Contraseña inicial (dejar vacío para generar automática)"
+              placeholder="Contraseña inicial (opcional, mín. 10 caracteres; vacío = automática)"
               className="appcc-input"
             />
             <button

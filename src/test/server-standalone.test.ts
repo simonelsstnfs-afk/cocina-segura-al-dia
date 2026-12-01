@@ -6,11 +6,11 @@ import { getCanaryNow } from "@/server/timezone";
 import { validateUploadPathSegments } from "@/server/uploads";
 
 describe("Standalone VPS server helpers", () => {
-  it("hashes and verifies passwords with scrypt and generates valid temporary passwords", () => {
-    const hash = hashPassword("Cocina2026!");
+  it("hashes and verifies passwords with scrypt and generates valid temporary passwords", async () => {
+    const hash = await hashPassword("Cocina2026!");
     expect(hash.startsWith("scrypt:")).toBe(true);
-    expect(verifyPassword("Cocina2026!", hash)).toBe(true);
-    expect(verifyPassword("otra-clave", hash)).toBe(false);
+    expect(await verifyPassword("Cocina2026!", hash)).toBe(true);
+    expect(await verifyPassword("otra-clave", hash)).toBe(false);
 
     const temp = generateTemporaryPassword();
     expect(temp).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{2}$/);

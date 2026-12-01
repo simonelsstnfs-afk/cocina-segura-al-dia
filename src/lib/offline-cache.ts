@@ -274,3 +274,44 @@ export function writeLastSyncedDraft(draft: DailyDraft | null): void {
     // Ignore quota / storage errors for non-critical merge base
   }
 }
+
+/**
+ * Purges all cached user, kitchen, draft, history, schedule, and pending-sync entries
+ * on sign-out so shared kitchen devices never leak operational or economic data across accounts.
+ */
+export function clearAllLocalSessionCaches(): void {
+  if (typeof window === "undefined") return;
+  const staticKeys = [
+    "appcc",
+    "appcc_draft",
+    SCHEDULE_STORAGE_KEY,
+    LAST_SYNCED_DRAFT_STORAGE_KEY,
+    CACHED_USER_STORAGE_KEY,
+  ];
+  try {
+    for (const key of staticKeys) {
+      window.localStorage.removeItem(key);
+    }
+    const dynamicKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (
+        k &&
+        (k.startsWith(`${PENDING_SYNC_STORAGE_KEY}:`) ||
+          k.startsWith(`${CACHED_KITCHEN_STORAGE_KEY}:`))
+      ) {
+        dynamicKeys.push(k);
+      }
+    }
+    for (const key of dynamicKeys) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    window.sessionStorage.removeItem("appcc_pending_invite");
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}

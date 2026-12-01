@@ -40,6 +40,7 @@ services:
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://cocina.srv1711200.hstgr.cloud}
       DATABASE_URL: postgresql://${POSTGRES_USER:-appcc_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cocina_appcc}
       SESSION_SECRET: ${SESSION_SECRET:?Configura SESSION_SECRET}
+      ALLOW_PUBLIC_SIGNUP: ${ALLOW_PUBLIC_SIGNUP:-false}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@cocina.srv1711200.hstgr.cloud}
@@ -52,6 +53,13 @@ services:
       - "traefik.http.routers.cocina-appcc.entrypoints=websecure"
       - "traefik.http.routers.cocina-appcc.tls=true"
       - "traefik.http.routers.cocina-appcc.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.cocina-appcc.middlewares=cocina-sec-headers"
+      - "traefik.http.middlewares.cocina-sec-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.cocina-sec-headers.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.cocina-sec-headers.headers.frameDeny=true"
+      - "traefik.http.middlewares.cocina-sec-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.cocina-sec-headers.headers.browserXssFilter=false"
+      - "traefik.http.middlewares.cocina-sec-headers.headers.referrerPolicy=strict-origin-when-cross-origin"
       - "traefik.http.services.cocina-appcc.loadbalancer.server.port=3000"
     networks:
       - cocina_appcc_net

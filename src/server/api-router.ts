@@ -10,21 +10,29 @@ import { normalizeDraftForDay, normalizeHistoryList } from "@/lib/kitchen-sync";
 import { normalizeSchedule } from "@/lib/kitchen-schedule";
 import { extractRecordDateKey } from "@/lib/audit-history";
 import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
   buildClearSessionCookie,
   buildSessionCookie,
-  checkLoginRateLimit,
+  clearRateLimitScope,
   createUserSession,
   deleteUserSession,
   generateTemporaryPassword,
+  getClientIp,
   hashPassword,
-  recordLoginAttempt,
+  isRateLimited,
+  logSecurityEvent,
+  recordRateLimitFailure,
   requireAuthUser,
   revokeAllUserSessions,
+  validateMutationRequest,
+  validateNewPassword,
   verifyPassword,
+  verifyPasswordConstantTime,
   type AuthContext,
 } from "./auth";
 import { ensureSchema, getSql, isDatabaseConfigured, toJsonbParam, unwrapJsonValue, type DbSql } from "./db";
-import { getVapidPublicKey, sendTestPushForUser } from "./push";
+import { getVapidPublicKey, isAllowedPushEndpoint, sendTestPushForUser } from "./push";
 import {
   broadcastAccessLog,
   broadcastKitchenState,
@@ -36,6 +44,20 @@ import { readIncidentImage, saveIncidentImage } from "./uploads";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_JSON_MAX_BYTES = 64 * 1024;
+const STATE_JSON_MAX_BYTES = 2 * 1024 * 1024;
+const UPLOAD_JSON_MAX_BYTES = 8 * 1024 * 1024;
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super("La petición supera el tamaño máximo permitido.");
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+function isPublicSignupFlagEnabled(): boolean {
+  return process.env["ALLOW_PUBLIC_SIGNUP"]?.trim().toLowerCase() === "true";
+}
 
 function jsonResponse(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -52,19 +74,30 @@ function errorResponse(message: string, status = 400): Response {
   return jsonResponse({ error: message }, status);
 }
 
-async function readJsonBody<T = Record<string, unknown>>(request: Request): Promise<T | null> {
+async function readJsonBody<T = Record<string, unknown>>(
+  request: Request,
+  maxBytes = DEFAULT_JSON_MAX_BYTES,
+): Promise<T | null> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const parsedLength = Number(contentLengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+  }
   try {
-    const raw = await request.json();
-    if (!raw || typeof raw !== "object") return null;
+    const text = await request.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+    if (!text.trim()) return null;
+    const raw = JSON.parse(text);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     return raw as T;
-  } catch {
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) throw err;
     return null;
   }
-}
-
-function getClientKey(request: Request, email: string): string {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-  return `${forwarded}:${email.toLowerCase()}`;
 }
 
 interface KitchenMembershipRow {
@@ -242,39 +275,144 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     await ensureSchema();
     const sql = getSql();
+    const ip = getClientIp(request);
+
+    if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+      const csrfCheck = validateMutationRequest(request, {
+        allowEmptyBody: pathname === "/api/auth/logout" || pathname === "/api/push/unsubscribe",
+      });
+      if (!csrfCheck.ok) {
+        logSecurityEvent(
+          "csrf_rejected",
+          {
+            ip,
+            path: pathname,
+            method,
+            reason: csrfCheck.reason,
+          },
+          "warn",
+        );
+        return errorResponse(csrfCheck.error, csrfCheck.status);
+      }
+    }
 
     // --- AUTH ROUTES ---
+    if (pathname === "/api/auth/config" && method === "GET") {
+      const countRows = await sql<Array<{ cnt: number }>>`
+        SELECT count(*)::int AS cnt FROM public.app_users
+      `;
+      const userCount = Number(countRows[0]?.cnt ?? 0);
+      const allowPublic = isPublicSignupFlagEnabled();
+      const isBootstrap = userCount === 0;
+      return jsonResponse({
+        publicSignupEnabled: allowPublic || isBootstrap,
+        requiresInviteCode: !allowPublic && !isBootstrap,
+        minPasswordLength: MIN_PASSWORD_LENGTH,
+      });
+    }
+
     if (pathname === "/api/auth/register" && method === "POST") {
-      const body = await readJsonBody<{ email?: unknown; password?: unknown; fullName?: unknown }>(request);
+      if (await isRateLimited(sql, "register", [`ip:${ip}`], 5, 15)) {
+        logSecurityEvent("register_rate_limited", { ip }, "warn");
+        return errorResponse(
+          "Demasiados intentos de registro. Espera 15 minutos antes de volver a intentarlo.",
+          429,
+        );
+      }
+
+      const body = await readJsonBody<{
+        email?: unknown;
+        password?: unknown;
+        fullName?: unknown;
+        inviteCode?: unknown;
+        code?: unknown;
+      }>(request);
       const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
       const password = typeof body?.password === "string" ? body.password : "";
       const fullName = typeof body?.fullName === "string" ? body.fullName.trim() : "";
+      const rawInvite =
+        typeof body?.inviteCode === "string"
+          ? body.inviteCode
+          : typeof body?.code === "string"
+            ? body.code
+            : "";
+      const normalizedInvite = rawInvite.trim().toUpperCase().replace(/-/g, "");
 
       if (!EMAIL_RE.test(email)) return errorResponse("Introduce un correo electrónico válido.", 400);
-      if (password.length < 6) {
-        return errorResponse("La contraseña debe tener al menos 6 caracteres.", 400);
+      const passwordError = validateNewPassword(password);
+      if (passwordError) return errorResponse(passwordError, 400);
+
+      const countRows = await sql<Array<{ cnt: number }>>`
+        SELECT count(*)::int AS cnt FROM public.app_users
+      `;
+      const userCount = Number(countRows[0]?.cnt ?? 0);
+      const allowPublic = isPublicSignupFlagEnabled();
+
+      let invitedKitchen: { id: string } | null = null;
+      if (normalizedInvite.length > 0) {
+        if (normalizedInvite.length >= 6) {
+          const kitchenRows = await sql<Array<{ id: string }>>`
+            SELECT id
+            FROM public.kitchens
+            WHERE replace(upper(trim(invite_code)), '-', '') = ${normalizedInvite}
+            LIMIT 1
+          `;
+          invitedKitchen = kitchenRows[0] ?? null;
+        }
       }
+
+      if (!allowPublic && userCount > 0 && !invitedKitchen) {
+        await recordRateLimitFailure(sql, "register", [`ip:${ip}`]);
+        logSecurityEvent("register_blocked", { ip, email }, "warn");
+        return errorResponse(
+          "El registro abierto está desactivado. Necesitas un código de invitación válido o una cuenta creada por el Jefe de Cocina.",
+          403,
+        );
+      }
+
       const displayName = fullName || email.split("@")[0] || "Chef";
 
       const existing = await sql<Array<{ id: string }>>`
         SELECT id FROM public.app_users WHERE email = ${email} LIMIT 1
       `;
       if (existing.length > 0) {
-        return errorResponse("Ya existe una cuenta registrada con este correo.", 409);
+        return errorResponse(
+          "No se pudo completar el registro con ese correo. Si ya tienes cuenta, inicia sesión.",
+          409,
+        );
       }
 
-      const passwordHash = hashPassword(password);
-      const inserted = await sql<
-        Array<{ id: string; email: string; full_name: string; must_change_password: boolean }>
-      >`
-        INSERT INTO public.app_users (email, full_name, password_hash, must_change_password)
-        VALUES (${email}, ${displayName}, ${passwordHash}, false)
-        RETURNING id, email, full_name, must_change_password
-      `;
-      const user = inserted[0];
+      const passwordHash = await hashPassword(password);
+      const user = await sql.begin(async (tx) => {
+        const q = tx as unknown as DbSql;
+        const inserted = await q<
+          Array<{ id: string; email: string; full_name: string; must_change_password: boolean }>
+        >`
+          INSERT INTO public.app_users (email, full_name, password_hash, must_change_password)
+          VALUES (${email}, ${displayName}, ${passwordHash}, false)
+          RETURNING id, email, full_name, must_change_password
+        `;
+        const created = inserted[0];
+        if (!created) return null;
+        if (invitedKitchen) {
+          await q`
+            INSERT INTO public.kitchen_members (kitchen_id, user_id, role)
+            VALUES (${invitedKitchen.id}, ${created.id}, 'segundo')
+            ON CONFLICT DO NOTHING
+          `;
+        }
+        return created;
+      });
       if (!user) return errorResponse("No se pudo crear la cuenta.", 500);
 
+      await clearRateLimitScope(sql, "register", `ip:${ip}`);
       const token = await createUserSession(sql, user.id);
+      logSecurityEvent("register_success", {
+        userId: user.id,
+        email: user.email,
+        ip,
+        viaInvite: Boolean(invitedKitchen),
+      });
       return jsonResponse(
         {
           user: {
@@ -294,12 +432,16 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
       const password = typeof body?.password === "string" ? body.password : "";
 
-      if (!EMAIL_RE.test(email) || !password) {
+      if (!EMAIL_RE.test(email) || !password || password.length > MAX_PASSWORD_LENGTH) {
         return errorResponse("Introduce correo electrónico y contraseña.", 400);
       }
 
-      const clientKey = getClientKey(request, email);
-      if (!checkLoginRateLimit(clientKey)) {
+      const ipScope = `ip:${ip}`;
+      const emailScope = `email:${email}`;
+      const ipLimited = await isRateLimited(sql, "login", [ipScope], 25, 15);
+      const emailLimited = await isRateLimited(sql, "login", [emailScope], 10, 15);
+      if (ipLimited || emailLimited) {
+        logSecurityEvent("login_rate_limited", { ip, email, ipLimited, emailLimited }, "warn");
         return errorResponse(
           "Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.",
           429,
@@ -321,13 +463,16 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         LIMIT 1
       `;
       const user = rows[0];
-      if (!user || !verifyPassword(password, user.password_hash)) {
-        recordLoginAttempt(clientKey, false);
+      const verified = await verifyPasswordConstantTime(password, user?.password_hash ?? null);
+      if (!user || !verified) {
+        await recordRateLimitFailure(sql, "login", [ipScope, emailScope]);
+        logSecurityEvent("login_failed", { ip, email }, "warn");
         return errorResponse("Correo o contraseña incorrectos.", 401);
       }
 
-      recordLoginAttempt(clientKey, true);
+      await clearRateLimitScope(sql, "login", emailScope);
       const token = await createUserSession(sql, user.id);
+      logSecurityEvent("login_success", { userId: user.id, email: user.email, ip });
       return jsonResponse(
         {
           user: {
@@ -346,6 +491,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const auth = await requireAuthUser(sql, request);
       if (auth) {
         await deleteUserSession(sql, auth.tokenHash);
+        logSecurityEvent("logout", { userId: auth.user.id, ip });
       }
       return jsonResponse({ ok: true }, 200, { "set-cookie": buildClearSessionCookie(request) });
     }
@@ -357,29 +503,85 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
     const currentUser = auth.user;
 
+    const isAllowedWhileMustChange =
+      (pathname === "/api/auth/me" && method === "GET") ||
+      (pathname === "/api/auth/change-password" && method === "POST");
+    if (currentUser.mustChangePassword && !isAllowedWhileMustChange) {
+      logSecurityEvent(
+        "must_change_password_blocked",
+        { userId: currentUser.id, path: pathname, ip },
+        "warn",
+      );
+      return jsonResponse(
+        {
+          error: "Debes cambiar tu contraseña temporal antes de continuar.",
+          code: "MUST_CHANGE_PASSWORD",
+        },
+        403,
+      );
+    }
+
     if (pathname === "/api/auth/me" && method === "GET") {
       return jsonResponse({ user: currentUser });
     }
 
     if (pathname === "/api/auth/change-password" && method === "POST") {
-      const body = await readJsonBody<{ password?: unknown }>(request);
+      const body = await readJsonBody<{ currentPassword?: unknown; password?: unknown }>(request);
+      const currentPassword =
+        typeof body?.currentPassword === "string" ? body.currentPassword : "";
       const newPassword = typeof body?.password === "string" ? body.password : "";
-      if (newPassword.length < 6) {
-        return errorResponse("La nueva contraseña debe tener al menos 6 caracteres.", 400);
+
+      const passwordError = validateNewPassword(newPassword);
+      if (passwordError) return errorResponse(passwordError, 400);
+
+      const changeScope = `user:${currentUser.id}`;
+      if (!currentUser.mustChangePassword) {
+        if (await isRateLimited(sql, "change_password", [changeScope], 10, 15)) {
+          logSecurityEvent("password_change_rate_limited", { userId: currentUser.id, ip }, "warn");
+          return errorResponse(
+            "Demasiados intentos de cambio de contraseña. Espera 15 minutos.",
+            429,
+          );
+        }
+        if (!currentPassword) {
+          return errorResponse("Introduce tu contraseña actual.", 400);
+        }
+        const userRows = await sql<Array<{ password_hash: string }>>`
+          SELECT password_hash FROM public.app_users WHERE id = ${currentUser.id} LIMIT 1
+        `;
+        const currentHash = userRows[0]?.password_hash ?? null;
+        if (!currentHash || !(await verifyPassword(currentPassword, currentHash))) {
+          await recordRateLimitFailure(sql, "change_password", [changeScope]);
+          logSecurityEvent("password_change_failed", { userId: currentUser.id, ip }, "warn");
+          return errorResponse("La contraseña actual no es correcta.", 401);
+        }
+        if (newPassword === currentPassword) {
+          return errorResponse("La nueva contraseña debe ser diferente a la actual.", 400);
+        }
       }
-      const nextHash = hashPassword(newPassword);
+
+      const nextHash = await hashPassword(newPassword);
       await sql`
         UPDATE public.app_users
         SET password_hash = ${nextHash},
             must_change_password = false
         WHERE id = ${currentUser.id}
       `;
-      return jsonResponse({
-        user: {
-          ...currentUser,
-          mustChangePassword: false,
+      await revokeAllUserSessions(sql, currentUser.id);
+      const freshToken = await createUserSession(sql, currentUser.id);
+      await clearRateLimitScope(sql, "change_password", changeScope);
+      logSecurityEvent("password_changed", { userId: currentUser.id, ip });
+
+      return jsonResponse(
+        {
+          user: {
+            ...currentUser,
+            mustChangePassword: false,
+          },
         },
-      });
+        200,
+        { "set-cookie": buildSessionCookie(request, freshToken) },
+      );
     }
 
     // --- KITCHEN ROUTES ---
@@ -399,10 +601,30 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
 
     if (pathname === "/api/kitchen" && method === "POST") {
+      if (!isPublicSignupFlagEnabled()) {
+        const existingKitchens = await sql<Array<{ cnt: number }>>`
+          SELECT count(*)::int AS cnt FROM public.kitchens
+        `;
+        const totalKitchens = Number(existingKitchens[0]?.cnt ?? 0);
+        if (totalKitchens > 0) {
+          const adminMembership = await sql<Array<{ kitchen_id: string }>>`
+            SELECT kitchen_id
+            FROM public.kitchen_members
+            WHERE user_id = ${currentUser.id}
+              AND role = 'admin'
+            LIMIT 1
+          `;
+          if (adminMembership.length === 0) {
+            logSecurityEvent("kitchen_create_forbidden", { userId: currentUser.id, ip }, "warn");
+            return errorResponse("Solo un administrador puede crear cocinas adicionales.", 403);
+          }
+        }
+      }
+
       const body = await readJsonBody<{
         name?: unknown;
         initial?: { draft?: unknown; history?: unknown; schedule?: unknown };
-      }>(request);
+      }>(request, STATE_JSON_MAX_BYTES);
       const name =
         typeof body?.name === "string" && body.name.trim() ? body.name.trim() : "Cocina Principal";
       const dateKey = getCanaryNow().dateKey;
@@ -511,6 +733,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     if (pathname === "/api/uploads" && method === "POST") {
       const body = await readJsonBody<{ kitchenId?: unknown; fileName?: unknown; dataUrl?: unknown }>(
         request,
+        UPLOAD_JSON_MAX_BYTES,
       );
       const kitchenId = typeof body?.kitchenId === "string" ? body.kitchenId : "";
       const fileName = typeof body?.fileName === "string" ? body.fileName : "incidencia.jpg";
@@ -519,8 +742,15 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const memberKitchen = await getMemberKitchen(sql, currentUser.id, kitchenId);
       if (!memberKitchen) return errorResponse("No tienes acceso a esta cocina.", 403);
 
-      const saved = await saveIncidentImage(kitchenId, dataUrl, fileName);
-      return jsonResponse(saved, 201);
+      try {
+        const saved = await saveIncidentImage(kitchenId, dataUrl, fileName);
+        return jsonResponse(saved, 201);
+      } catch (err) {
+        return errorResponse(
+          err instanceof Error ? err.message : "No se pudo guardar la imagen de incidencia.",
+          400,
+        );
+      }
     }
 
     const uploadMatch = /^\/api\/uploads\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(pathname);
@@ -536,6 +766,8 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         status: 200,
         headers: {
           "content-type": image.contentType,
+          "content-disposition": "inline",
+          "x-content-type-options": "nosniff",
           "cache-control": "private, max-age=31536000, immutable",
         },
       });
@@ -564,6 +796,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const authKey = typeof sub?.keys?.auth === "string" ? sub.keys.auth.trim() : "";
       if (!endpoint || !p256dh || !authKey) {
         return errorResponse("Suscripción Web Push incompleta.", 400);
+      }
+      if (!isAllowedPushEndpoint(endpoint)) {
+        logSecurityEvent("push_endpoint_rejected", { userId: currentUser.id, ip }, "warn");
+        return errorResponse("Endpoint de notificación Web Push no permitido.", 400);
       }
 
       const chefRole = memberKitchen.created_by === currentUser.id ? "jefe" : "segundo";
@@ -643,6 +879,21 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
       const res = await sendTestPushForUser(sql, kitchenId, currentUser.id);
       return jsonResponse(res, res.ok ? 200 : 400);
+    }
+
+    if (pathname === "/api/push/unsubscribe" && method === "POST") {
+      const body = await readJsonBody<{ endpoint?: unknown }>(request);
+      const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
+      if (!endpoint) {
+        return jsonResponse({ ok: true, removed: 0 });
+      }
+      const removedRows = await sql<Array<{ id: string }>>`
+        DELETE FROM public.push_subscriptions
+        WHERE user_id = ${currentUser.id}
+          AND endpoint = ${endpoint}
+        RETURNING id
+      `;
+      return jsonResponse({ ok: true, removed: removedRows.length });
     }
 
     // --- KITCHEN SCOPED ROUTES ---
@@ -751,7 +1002,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           history?: SavedShiftRecord[];
           schedule?: unknown;
           expectedUpdatedAt?: string;
-        }>(request);
+        }>(request, STATE_JSON_MAX_BYTES);
         if (!body) return errorResponse("Cuerpo JSON inválido.", 400);
 
         const activeDay = getCanaryNow().dateKey;
@@ -1035,7 +1286,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         }>(request);
         const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
         const fullName = typeof body?.fullName === "string" ? body.fullName.trim() : "";
-        const customPassword = typeof body?.password === "string" ? body.password.trim() : "";
+        const customPassword = typeof body?.password === "string" ? body.password : "";
 
         if (!EMAIL_RE.test(email)) {
           return errorResponse("Introduce un correo electrónico válido.", 400);
@@ -1043,8 +1294,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         if (!fullName) {
           return errorResponse("Introduce el nombre del compañero de cocina.", 400);
         }
-        if (customPassword && customPassword.length < 6) {
-          return errorResponse("Si escribes una contraseña manual, debe tener al menos 6 caracteres.", 400);
+        if (customPassword.length > 0) {
+          const pwdError = validateNewPassword(customPassword);
+          if (pwdError) return errorResponse(pwdError, 400);
         }
 
         const existingUser = await sql<Array<{ id: string }>>`
@@ -1055,7 +1307,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         }
 
         const temporaryPassword = customPassword || generateTemporaryPassword();
-        const passwordHash = hashPassword(temporaryPassword);
+        const passwordHash = await hashPassword(temporaryPassword);
 
         const createdMember = await sql.begin(async (tx) => {
           const q = tx as unknown as DbSql;
@@ -1079,6 +1331,14 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             VALUES (${kitchenId}, ${created.id}, 'segundo')
           `;
           return created;
+        });
+
+        logSecurityEvent("admin_create_member", {
+          adminUserId: currentUser.id,
+          targetUserId: createdMember.id,
+          email: createdMember.email,
+          kitchenId,
+          ip,
         });
 
         return jsonResponse(
@@ -1110,9 +1370,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           return errorResponse("Identificador de usuario no válido.", 400);
         }
         const body = await readJsonBody<{ password?: unknown }>(request);
-        const customPassword = typeof body?.password === "string" ? body.password.trim() : "";
-        if (customPassword && customPassword.length < 6) {
-          return errorResponse("La contraseña debe tener al menos 6 caracteres.", 400);
+        const customPassword = typeof body?.password === "string" ? body.password : "";
+        if (customPassword.length > 0) {
+          const pwdError = validateNewPassword(customPassword);
+          if (pwdError) return errorResponse(pwdError, 400);
         }
 
         const memberRows = await sql<
@@ -1130,7 +1391,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         }
 
         const temporaryPassword = customPassword || generateTemporaryPassword();
-        const passwordHash = hashPassword(temporaryPassword);
+        const passwordHash = await hashPassword(temporaryPassword);
 
         await sql`
           UPDATE public.app_users
@@ -1139,6 +1400,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           WHERE id = ${target.id}
         `;
         await revokeAllUserSessions(sql, target.id);
+        logSecurityEvent("admin_reset_password", {
+          adminUserId: currentUser.id,
+          targetUserId: target.id,
+          kitchenId,
+          ip,
+        });
 
         return jsonResponse({
           temporaryPassword,
@@ -1155,6 +1422,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     return errorResponse("Ruta API no encontrada.", 404);
   } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return errorResponse(err.message, 413);
+    }
     console.error("[api] Error procesando petición:", pathname, err);
     return errorResponse("Error interno del servidor.", 500);
   }

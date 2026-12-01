@@ -47,6 +47,34 @@ export function validateUploadPathSegments(
   };
 }
 
+export function hasValidImageSignature(buffer: Buffer, mimeType: string): boolean {
+  const normalized = mimeType.toLowerCase() === "image/jpg" ? "image/jpeg" : mimeType.toLowerCase();
+  if (normalized === "image/jpeg") {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (normalized === "image/png") {
+    return (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (normalized === "image/webp") {
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buffer.subarray(8, 12).toString("ascii") === "WEBP"
+    );
+  }
+  return false;
+}
+
 export function parseDataUrlImage(dataUrl: string): { buffer: Buffer; mimeType: string; ext: string } | null {
   const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
   if (!match || !match[1] || !match[2]) return null;
@@ -55,6 +83,7 @@ export function parseDataUrlImage(dataUrl: string): { buffer: Buffer; mimeType: 
   if (!ext) return null;
   const buffer = Buffer.from(match[2], "base64");
   if (buffer.byteLength === 0 || buffer.byteLength > MAX_UPLOAD_BYTES) return null;
+  if (!hasValidImageSignature(buffer, mimeType)) return null;
   return { buffer, mimeType, ext };
 }
 
@@ -86,6 +115,9 @@ export async function saveIncidentImage(
     }
     if (input.byteLength === 0 || input.byteLength > MAX_UPLOAD_BYTES) {
       throw new Error("La imagen está vacía o supera el límite de 5 MB.");
+    }
+    if (!hasValidImageSignature(input, normalizedMime)) {
+      throw new Error("La firma binaria del archivo no corresponde con una imagen JPG, PNG o WebP válida.");
     }
     buffer = input;
     ext = mappedExt;

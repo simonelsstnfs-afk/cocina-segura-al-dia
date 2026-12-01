@@ -39,6 +39,45 @@ let schedulerHandle: ReturnType<typeof setInterval> | null = null;
 let initialTickTimer: ReturnType<typeof setTimeout> | null = null;
 let tickInFlight = false;
 
+const ALLOWED_PUSH_EXACT_HOSTS = new Set([
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+]);
+
+const ALLOWED_PUSH_HOST_SUFFIXES = [
+  ".push.apple.com",
+  ".notify.windows.com",
+  ".push.services.mozilla.com",
+  ".webpush.microsoft.com",
+  ".push.samsungosp.com",
+];
+
+/** Validates that a Web Push subscription endpoint uses HTTPS and a known push-provider hostname. */
+export function isAllowedPushEndpoint(rawEndpoint: string): boolean {
+  const clean = rawEndpoint.trim();
+  if (!clean) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.port !== "" && parsed.port !== "443") return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    return false;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+    return false;
+  }
+  if (ALLOWED_PUSH_EXACT_HOSTS.has(host)) return true;
+  return ALLOWED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
+}
+
 export function getVapidPublicKey(): string {
   return process.env["VAPID_PUBLIC_KEY"]?.trim() ?? "";
 }

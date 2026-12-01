@@ -1,9 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChefHat, KeyRound } from "lucide-react";
+import { ChefHat, KeyRound, ShieldCheck } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { fetchCurrentUser, signInWithPassword, signUpWithPassword } from "@/lib/auth-client";
+import {
+  fetchAuthConfig,
+  fetchCurrentUser,
+  signInWithPassword,
+  signUpWithPassword,
+} from "@/lib/auth-client";
 
 const PENDING_INVITE_KEY = "appcc_pending_invite";
 
@@ -39,11 +44,23 @@ function AuthPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [inviteCodeInput, setInviteCodeInput] = useState(() => codigo ?? "");
+  const [showInviteSignup, setShowInviteSignup] = useState(() => Boolean(codigo));
   const [busy, setBusy] = useState(false);
   const [showResetHelp, setShowResetHelp] = useState(false);
 
   useEffect(() => {
-    if (codigo) window.sessionStorage.setItem(PENDING_INVITE_KEY, codigo);
+    if (codigo) {
+      window.sessionStorage.setItem(PENDING_INVITE_KEY, codigo);
+      setInviteCodeInput(codigo);
+      setShowInviteSignup(true);
+      return;
+    }
+    const stored = window.sessionStorage.getItem(PENDING_INVITE_KEY)?.trim().toUpperCase() ?? "";
+    if (stored) {
+      setInviteCodeInput(stored);
+      setShowInviteSignup(true);
+    }
   }, [codigo]);
 
   const { data: user } = useQuery({
@@ -51,6 +68,18 @@ function AuthPage() {
     queryFn: async () => (await fetchCurrentUser()).user,
     staleTime: 0,
   });
+
+  const { data: authConfig } = useQuery({
+    queryKey: ["auth-config"],
+    queryFn: fetchAuthConfig,
+    staleTime: 60_000,
+  });
+
+  const minPasswordLength = authConfig?.minPasswordLength ?? 10;
+  const publicSignupEnabled = Boolean(authConfig?.publicSignupEnabled);
+  const requiresInviteCode = authConfig?.requiresInviteCode ?? !publicSignupEnabled;
+  const canSwitchToSignup =
+    publicSignupEnabled || showInviteSignup || Boolean(inviteCodeInput.trim());
 
   useEffect(() => {
     if (!user) return;
@@ -68,16 +97,31 @@ function AuthPage() {
       toast.error("Escribe tu correo electrónico.");
       return;
     }
-    if (password.length < 6) {
-      toast.error("La contraseña debe tener al menos 6 caracteres.");
+    if (mode === "signin" && password.length === 0) {
+      toast.error("Escribe tu contraseña.");
       return;
+    }
+    if (mode === "signup") {
+      if (password.length < minPasswordLength) {
+        toast.error(`La contraseña debe tener al menos ${minPasswordLength} caracteres.`);
+        return;
+      }
+      if (requiresInviteCode && inviteCodeInput.trim().length < 6) {
+        toast.error("Introduce el código de invitación válido de tu cocina.");
+        return;
+      }
     }
 
     setBusy(true);
     try {
       const authenticated =
         mode === "signup"
-          ? await signUpWithPassword(cleanEmail, password, fullName.trim())
+          ? await signUpWithPassword(
+              cleanEmail,
+              password,
+              fullName.trim(),
+              inviteCodeInput.trim() || undefined,
+            )
           : await signInWithPassword(cleanEmail, password);
 
       if (authenticated.mustChangePassword) {
@@ -117,55 +161,81 @@ function AuthPage() {
           </p>
         </header>
 
-        {codigo && (
+        {inviteCodeInput.trim() && (
           <div className="rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-center text-xs font-semibold text-foreground">
-            Invitación detectada · Código <span className="font-mono font-extrabold">{codigo}</span> listo al entrar.
+            Invitación detectada · Código{" "}
+            <span className="font-mono font-extrabold">{inviteCodeInput.trim().toUpperCase()}</span> listo al entrar.
           </div>
         )}
 
         <section className="appcc-card space-y-3">
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("signin");
-                setShowResetHelp(false);
-              }}
-              className={`rounded-lg py-2 text-xs font-extrabold ${
-                mode === "signin"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-secondary text-secondary-foreground"
-              }`}
-            >
-              ENTRAR
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("signup");
-                setShowResetHelp(false);
-              }}
-              className={`rounded-lg py-2 text-xs font-extrabold ${
-                mode === "signup"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-secondary text-secondary-foreground"
-              }`}
-            >
-              CREAR CUENTA
-            </button>
-          </div>
+          {canSwitchToSignup ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("signin");
+                  setShowResetHelp(false);
+                }}
+                className={`rounded-lg py-2 text-xs font-extrabold ${
+                  mode === "signin"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground"
+                }`}
+              >
+                ENTRAR
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("signup");
+                  setShowResetHelp(false);
+                }}
+                className={`rounded-lg py-2 text-xs font-extrabold ${
+                  mode === "signup"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground"
+                }`}
+              >
+                CREAR CUENTA
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2">
+              <span className="text-xs font-extrabold tracking-wide text-foreground">
+                INICIAR SESIÓN
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
+                <ShieldCheck className="size-3" />
+                Acceso privado
+              </span>
+            </div>
+          )}
 
           <form onSubmit={handleEmailSubmit} className="space-y-2.5">
             {mode === "signup" && (
-              <input
-                type="text"
-                required
-                autoComplete="name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Tu nombre completo (ej: Norman Elie)"
-                className="appcc-input"
-              />
+              <>
+                <input
+                  type="text"
+                  required
+                  autoComplete="name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Tu nombre completo (ej: Norman Elie)"
+                  className="appcc-input"
+                />
+                {requiresInviteCode && (
+                  <input
+                    type="text"
+                    required
+                    value={inviteCodeInput}
+                    onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Código de invitación (ej: K7M4-P9X2-Q8)"
+                    autoCapitalize="characters"
+                    className="appcc-input font-mono text-sm font-bold tracking-wider uppercase"
+                  />
+                )}
+              </>
             )}
             <input
               type="email"
@@ -182,7 +252,11 @@ function AuthPage() {
               autoComplete={mode === "signup" ? "new-password" : "current-password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Contraseña (mínimo 6 caracteres)"
+              placeholder={
+                mode === "signup"
+                  ? `Contraseña (mínimo ${minPasswordLength} caracteres)`
+                  : "Contraseña"
+              }
               className="appcc-input"
             />
             <button type="submit" disabled={busy} className="appcc-btn-primary">
@@ -213,6 +287,25 @@ function AuthPage() {
                     Pide al Jefe de Cocina que genere una nueva clave temporal desde{" "}
                     <strong className="text-foreground">Control → Gestión de accesos</strong>.
                   </p>
+                </div>
+              )}
+
+              {!canSwitchToSignup && (
+                <div className="rounded-xl border border-border/70 bg-muted/35 px-3 py-2.5 text-[11px] text-muted-foreground">
+                  <p>
+                    Acceso privado · Si eres nuevo en cocina, pide tu cuenta o enlace de invitación al Jefe de Cocina.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowInviteSignup(true);
+                      setMode("signup");
+                      setShowResetHelp(false);
+                    }}
+                    className="mt-1.5 font-bold text-primary underline underline-offset-2"
+                  >
+                    Tengo un código de invitación
+                  </button>
                 </div>
               )}
             </div>
