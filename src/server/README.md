@@ -23,4 +23,4 @@ Standalone Node/Nitro server layer (`importProtection`-guarded against client bu
 - Kitchen admin status resolves via `kitchen_members.role === "admin"` (or `kitchen.createdBy === userId`), authorizing `access-logs` inspection, member CRUD/activation/password resets, invite code rotation, and recovery-code generation; `access-logs` `userLabel` is derived server-side from the authenticated user and role.
 
 ## Verification
-- Run: `npm.cmd test` (`src/test/server-standalone.test.ts`, `src/test/security-hardening.test.ts`, `src/test/phase2-users-permissions.test.ts`)
+- Run: `npm.cmd test` (`src/test/server-standalone.test.ts`, `src/test/security-hardening.test.ts`, `src/test/phase2-users-permissions.test.ts`, `src/test/auth-rbac-integration.test.ts`)
