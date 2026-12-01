@@ -307,11 +307,40 @@ export function TimelineAssistant({
     [currentMinutes, visibleBlocks],
   );
   const [selectedBlockId, setSelectedBlockId] = useState<TimelineBlockId>(() => realTimeBlock.id);
+  const [isHeaderCompact, setIsHeaderCompact] = useState(false);
+  const tasksScrollRef = useRef<HTMLDivElement | null>(null);
+  const compactLockUntilRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
 
   const activeBlock = useMemo(
     () => visibleBlocks.find((b) => b.id === selectedBlockId) ?? realTimeBlock,
     [visibleBlocks, realTimeBlock, selectedBlockId],
   );
+
+  useEffect(() => {
+    compactLockUntilRef.current = Date.now() + 260;
+    lastScrollTopRef.current = 0;
+    setIsHeaderCompact(false);
+    tasksScrollRef.current?.scrollTo?.({ top: 0 });
+  }, [activeBlock.id]);
+
+  const handleTasksScroll = () => {
+    const el = tasksScrollRef.current;
+    if (!el) return;
+    const nextTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = nextTop;
+
+    if (Date.now() < compactLockUntilRef.current) return;
+
+    if (!isHeaderCompact && nextTop > 28 && nextTop >= prevTop) {
+      compactLockUntilRef.current = Date.now() + 320;
+      setIsHeaderCompact(true);
+    } else if (isHeaderCompact && nextTop <= 4 && nextTop < prevTop) {
+      compactLockUntilRef.current = Date.now() + 320;
+      setIsHeaderCompact(false);
+    }
+  };
 
   const dailyBlockGroups = useMemo(() => {
     const groups = activeBlock.groupIds
@@ -647,135 +676,223 @@ export function TimelineAssistant({
           : "grid-cols-4";
 
   return (
-    <div className="space-y-4">
-      <section className="rounded-[26px] border border-border/75 bg-card p-5 shadow-[0_6px_24px_-6px_rgba(15,23,42,0.06)]">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
-              {isKitchenBetweenShifts
-                ? `FUERA DE TURNO · PRÓXIMO: ${realTimeBlock.shortLabel}`
-                : matchingBlockIds.has(activeBlock.id)
-                  ? `TURNO EN CURSO · ${activeBlock.timeWindow}`
-                  : `TURNO PROGRAMADO · ${activeBlock.timeWindow}`}
-            </p>
-            <h1 className="mt-1 flex flex-wrap items-baseline gap-2 text-2xl font-extrabold tracking-tight text-foreground">
-              <span>{activeBlock.shortLabel}</span>
-              {startHourLabel && (
-                <span className="font-mono text-lg font-medium text-muted-foreground">
-                  · {startHourLabel}
-                </span>
-              )}
-            </h1>
-            <p className="mt-1 truncate text-xs font-medium text-muted-foreground">
-              {greeting}, {firstName} · {formatOnDutySummary(schedule, todayKey)}
-            </p>
-          </div>
-          <span className="appcc-icon-ring" title={fechaTexto || "Hoy"}>
-            <User className="size-5" />
-          </span>
-        </div>
-
-        <div className="mt-4 space-y-2">
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-secondary">
-            <div
-              className="h-full rounded-full bg-primary transition-all duration-300"
-              style={{ width: `${blockStats.percent}%` }}
-            />
-          </div>
-          <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-            <span>Día global: {progress.percent}%</span>
-            <span>
-              {blockStats.completed} de {blockStats.total} controles superados
-            </span>
-          </div>
-        </div>
-
-        <div
-          className={`mt-4 grid ${tabGridClass} gap-1 rounded-2xl bg-secondary/90 p-1`}
-          role="tablist"
-          aria-label="Bloques horarios del turno"
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+      <div className="relative z-10 shrink-0 space-y-2">
+        <section
+          aria-label="Progreso y control de turno"
+          data-compact={isHeaderCompact ? "true" : "false"}
+          className={
+            isHeaderCompact
+              ? "relative overflow-hidden rounded-2xl border border-border/80 bg-card px-2 py-1.5 shadow-2xs transition-all duration-200"
+              : "rounded-[24px] border border-border/75 bg-card p-3.5 shadow-[0_6px_24px_-6px_rgba(15,23,42,0.06)] transition-all duration-200 sm:p-4"
+          }
         >
-          {visibleBlocks.map((block) => {
-            const isSelected = block.id === activeBlock.id;
-            const isLive = matchingBlockIds.has(block.id);
-            return (
-              <button
-                key={block.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => setSelectedBlockId(block.id)}
-                className={`rounded-xl px-1.5 py-2 text-center text-[11px] font-bold transition-all ${
-                  isSelected
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
+          {isHeaderCompact ? (
+            <>
+              <div className="flex items-center gap-1.5 pb-0.5">
+                <div
+                  className={`grid ${tabGridClass} min-w-0 flex-1 gap-0.5 rounded-xl bg-secondary/90 p-0.5`}
+                  role="tablist"
+                  aria-label="Bloques horarios del turno"
+                >
+                  {visibleBlocks.map((block) => {
+                    const isSelected = block.id === activeBlock.id;
+                    const isLive = matchingBlockIds.has(block.id);
+                    return (
+                      <button
+                        key={block.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedBlockId(block.id)}
+                        className={`flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-1 text-[11px] font-bold transition-all ${
+                          isSelected
+                            ? "bg-card text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {isLive && (
+                          <span
+                            aria-hidden="true"
+                            className="size-1.5 shrink-0 rounded-full bg-primary"
+                          />
+                        )}
+                        <span className="truncate">{block.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Expandir resumen del turno"
+                  title="Ver detalle de progreso del turno"
+                  onClick={() => {
+                    compactLockUntilRef.current = Date.now() + 260;
+                    lastScrollTopRef.current = 0;
+                    setIsHeaderCompact(false);
+                    tasksScrollRef.current?.scrollTo?.({ top: 0, behavior: "smooth" });
+                  }}
+                  className="shrink-0 rounded-xl bg-primary/10 px-2 py-1 font-mono text-[11px] font-extrabold text-primary transition-colors hover:bg-primary/15"
+                >
+                  {blockStats.completed}/{blockStats.total}
+                </button>
+              </div>
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[3px] bg-secondary"
               >
-                <span className="block truncate">{block.shortLabel}</span>
-                {isLive && (
-                  <span className="mt-0.5 block text-[9px] font-extrabold uppercase text-primary">
-                    ● En curso
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{ width: `${blockStats.percent}%` }}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
+                    {isKitchenBetweenShifts
+                      ? `FUERA DE TURNO · PRÓXIMO: ${realTimeBlock.shortLabel}`
+                      : matchingBlockIds.has(activeBlock.id)
+                        ? `TURNO EN CURSO · ${activeBlock.timeWindow}`
+                        : `TURNO PROGRAMADO · ${activeBlock.timeWindow}`}
+                  </p>
+                  <h1 className="mt-1 flex flex-wrap items-baseline gap-2 text-2xl font-extrabold tracking-tight text-foreground">
+                    <span>{activeBlock.shortLabel}</span>
+                    {startHourLabel && (
+                      <span className="font-mono text-lg font-medium text-muted-foreground">
+                        · {startHourLabel}
+                      </span>
+                    )}
+                  </h1>
+                  <p className="mt-1 truncate text-xs font-medium text-muted-foreground">
+                    {greeting}, {firstName} · {formatOnDutySummary(schedule, todayKey)}
+                  </p>
+                </div>
+                <span className="appcc-icon-ring" title={fechaTexto || "Hoy"}>
+                  <User className="size-5" />
+                </span>
+              </div>
 
-      {outOfRange.length > 0 ? (
-        <div role="alert" className="appcc-alert flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span>
-              {outOfRange.length} temperatura(s) fuera de rango. Registra foto y acción correctiva.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenIncidentModal}
-            className="rounded-xl bg-destructive px-3 py-1.5 text-xs font-extrabold text-destructive-foreground"
+              <div className="mt-3 space-y-1.5">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{ width: `${blockStats.percent}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                  <span>Día global: {progress.percent}%</span>
+                  <span>
+                    {blockStats.completed} de {blockStats.total} controles superados
+                  </span>
+                </div>
+              </div>
+
+              <div
+                className={`mt-3 grid ${tabGridClass} gap-1 rounded-2xl bg-secondary/90 p-1`}
+                role="tablist"
+                aria-label="Bloques horarios del turno"
+              >
+                {visibleBlocks.map((block) => {
+                  const isSelected = block.id === activeBlock.id;
+                  const isLive = matchingBlockIds.has(block.id);
+                  return (
+                    <button
+                      key={block.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => setSelectedBlockId(block.id)}
+                      className={`rounded-xl px-1.5 py-2 text-center text-[11px] font-bold transition-all ${
+                        isSelected
+                          ? "bg-card text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <span className="block truncate">{block.shortLabel}</span>
+                      {isLive && (
+                        <span className="mt-0.5 block text-[9px] font-extrabold uppercase text-primary">
+                          ● En curso
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+
+        {outOfRange.length > 0 ? (
+          <div
+            role="alert"
+            data-testid="timeline-alerts-bar"
+            className="appcc-alert flex flex-wrap items-center justify-between gap-2"
           >
-            Abrir cámara
-          </button>
-        </div>
-      ) : (
-        compactSummaryParts.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-card px-4 py-2.5 shadow-2xs">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>
+                {outOfRange.length} temperatura(s) fuera de rango. Registra foto y acción correctiva.
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => onOpenNotifications()}
-              className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-bold text-foreground hover:text-primary"
+              onClick={onOpenIncidentModal}
+              className="rounded-xl bg-destructive px-3 py-1.5 text-xs font-extrabold text-destructive-foreground"
             >
-              <Bell
-                className={`size-4 shrink-0 ${
-                  notificationsSummary.badgeTone === "critical"
-                    ? "text-destructive"
-                    : "text-primary"
-                }`}
-              />
-              <span className="truncate">{compactSummaryParts.join(" · ")}</span>
+              Abrir cámara
             </button>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onOpenNotifications({ tab: "relevo", openAddForm: true })}
-                className="inline-flex items-center gap-1 rounded-xl bg-secondary px-2.5 py-1 text-[11px] font-bold text-secondary-foreground hover:bg-accent"
-              >
-                <Plus className="size-3" />
-                Relevo
-              </button>
+          </div>
+        ) : (
+          compactSummaryParts.length > 0 && (
+            <div
+              data-testid="timeline-alerts-bar"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-card px-3.5 py-2 shadow-2xs"
+            >
               <button
                 type="button"
                 onClick={() => onOpenNotifications()}
-                className="rounded-xl bg-primary px-2.5 py-1 text-[11px] font-bold text-primary-foreground hover:opacity-95"
+                className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-bold text-foreground hover:text-primary"
               >
-                Ver
+                <Bell
+                  className={`size-4 shrink-0 ${
+                    notificationsSummary.badgeTone === "critical"
+                      ? "text-destructive"
+                      : "text-primary"
+                  }`}
+                />
+                <span className="truncate">{compactSummaryParts.join(" · ")}</span>
               </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenNotifications({ tab: "relevo", openAddForm: true })}
+                  className="inline-flex items-center gap-1 rounded-xl bg-secondary px-2.5 py-1 text-[11px] font-bold text-secondary-foreground hover:bg-accent"
+                >
+                  <Plus className="size-3" />
+                  Relevo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenNotifications()}
+                  className="rounded-xl bg-primary px-2.5 py-1 text-[11px] font-bold text-primary-foreground hover:opacity-95"
+                >
+                  Ver
+                </button>
+              </div>
             </div>
-          </div>
-        )
-      )}
+          )
+        )}
+      </div>
+
+      <div
+        ref={tasksScrollRef}
+        onScroll={handleTasksScroll}
+        data-testid="timeline-tasks-scroll"
+        className="-mx-1 min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-1 pt-0.5 pb-[calc(8rem+env(safe-area-inset-bottom))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
 
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="min-w-0">
@@ -1227,6 +1344,7 @@ export function TimelineAssistant({
           />
         </OperationalAccordion>
       )}
+      </div>
     </div>
   );
 }
