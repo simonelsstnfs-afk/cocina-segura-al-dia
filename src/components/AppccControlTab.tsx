@@ -508,7 +508,7 @@ export function AppccControlTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="block text-[11px] font-semibold text-muted-foreground">
-                  Código para invitar a {sousChefName}
+                  Código de invitación al equipo
                 </span>
                 <span className="font-mono text-lg font-extrabold tracking-widest text-foreground">
                   {inviteCode}

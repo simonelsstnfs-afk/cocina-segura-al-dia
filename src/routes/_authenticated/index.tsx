@@ -692,10 +692,10 @@ function SharedAppccHome() {
 
   const handleCopyInvite = async () => {
     const link = `${window.location.origin}/auth?codigo=${kitchen.inviteCode}`;
-    const text = `Hola ${schedule.sousChefName}, aquí tienes el acceso compartido al Control APPCC de cocina:\n${link}\nCódigo de cocina: ${kitchen.inviteCode}`;
+    const text = `Hola, aquí tienes el acceso compartido al Control APPCC de cocina:\n${link}\nCódigo de cocina: ${kitchen.inviteCode}`;
     try {
       await navigator.clipboard.writeText(text);
-      toast.success("Invitación copiada. Pégala en WhatsApp para pasársela a tu segundo.");
+      toast.success("Invitación copiada. Pégala en WhatsApp para compartirla con tu equipo.");
     } catch {
       toast.info(`Código: ${kitchen.inviteCode} · Enlace: ${link}`);
     }
@@ -710,18 +710,10 @@ function SharedAppccHome() {
           ? "Sin conexión"
           : "Sincronizado ✓";
 
-  const isTimelineView = activeNav === "timeline";
-
   return (
-    <div
-      className={
-        isTimelineView
-          ? "flex h-dvh flex-col overflow-hidden bg-background"
-          : "min-h-screen bg-background pb-32"
-      }
-    >
-      <header className="sticky top-0 z-30 shrink-0 border-b border-border/60 bg-card/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-xl items-center justify-between gap-2 px-4 py-2.5">
+    <div className="min-h-screen bg-background pb-32">
+      <header className="sticky top-0 z-30 h-14 border-b border-border/60 bg-card">
+        <div className="mx-auto flex h-full max-w-xl items-center justify-between gap-2 px-4">
           <div className="flex min-w-0 items-center gap-2">
             <span
               title={syncLabel}
@@ -791,14 +783,8 @@ function SharedAppccHome() {
         </div>
       </header>
 
-      <div
-        className={
-          isTimelineView
-            ? "mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col px-4 pt-3"
-            : "mx-auto max-w-xl px-4 pt-4"
-        }
-      >
-        <main className={isTimelineView ? "flex min-h-0 flex-1 flex-col" : "space-y-4"}>
+      <div className="mx-auto max-w-xl px-4 pt-3">
+        <main className="space-y-4">
           {activeNav === "timeline" && (
             <TimelineAssistant
               draft={draft}

@@ -24,7 +24,7 @@ export function BottomNavigationBar({
   return (
     <nav
       aria-label="Navegación principal APPCC"
-      className="fixed inset-x-0 bottom-0 z-40 rounded-t-[28px] border-t border-border/70 bg-card/98 shadow-[0_-10px_30px_-8px_rgba(15,23,42,0.08)] backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+      className="fixed inset-x-0 bottom-0 z-40 rounded-t-[28px] border-t border-border/70 bg-card shadow-[0_-10px_30px_-8px_rgba(15,23,42,0.08)] pb-[env(safe-area-inset-bottom)]"
     >
       <div className="mx-auto grid max-w-xl grid-cols-5 items-center px-3 pb-2.5 pt-2">
         <button

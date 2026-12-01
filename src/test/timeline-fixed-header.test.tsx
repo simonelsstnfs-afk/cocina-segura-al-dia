@@ -35,12 +35,20 @@ const SAMPLE_NOTIFICATIONS: NotificationsSummary = {
   badgeTone: "warning",
 };
 
-describe("TimelineAssistant fixed collapsible progress & alerts layout", () => {
+describe("TimelineAssistant zero-JS CSS sticky progress & alerts layout", () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
-  it("keeps progress & alerts bar fixed outside tasks scroll, collapses progress on scroll down, and restores on expand or shift change", () => {
+  it("separates scroll-away turn summary from CSS sticky progress/tabs + alerts bar and scrolls smoothly to top on actions", () => {
+    const scrollSpy = vi.fn();
+    Object.defineProperty(window, "scrollTo", {
+      value: scrollSpy,
+      writable: true,
+      configurable: true,
+    });
+
     const noop = () => {};
     render(
       <TimelineAssistant
@@ -75,49 +83,29 @@ describe("TimelineAssistant fixed collapsible progress & alerts layout", () => {
       />,
     );
 
-    const fixedHeaderCard = screen.getByRole("region", { name: "Progreso y control de turno" });
+    const summaryCard = screen.getByRole("region", { name: "Resumen del turno" });
+    const stickyBar = screen.getByTestId("timeline-sticky-bar");
+    const progressBar = screen.getByRole("region", { name: "Progreso y control de turno" });
     const alertsBar = screen.getByTestId("timeline-alerts-bar");
-    const tasksScroll = screen.getByTestId("timeline-tasks-scroll");
+    const tasksList = screen.getByTestId("timeline-tasks-list");
     const shiftTablist = screen.getByRole("tablist", { name: "Bloques horarios del turno" });
 
-    expect(fixedHeaderCard.getAttribute("data-compact")).toBe("false");
-    expect(fixedHeaderCard.contains(shiftTablist)).toBe(true);
-    expect(tasksScroll.contains(fixedHeaderCard)).toBe(false);
-    expect(tasksScroll.contains(alertsBar)).toBe(false);
-    expect(tasksScroll.className).toContain("overflow-y-auto");
-    expect(tasksScroll.className).toContain("flex-1");
-    expect(tasksScroll.className).toContain("min-h-0");
+    // Summary scrolls away naturally; compact progress + tabs + alerts stay pinned via CSS sticky
+    expect(stickyBar.className).toContain("sticky");
+    expect(stickyBar.className).toContain("top-14");
+    expect(stickyBar.contains(summaryCard)).toBe(false);
+    expect(stickyBar.contains(progressBar)).toBe(true);
+    expect(stickyBar.contains(shiftTablist)).toBe(true);
+    expect(stickyBar.contains(alertsBar)).toBe(true);
+    expect(tasksList.contains(stickyBar)).toBe(false);
 
-    const scrollSpy = vi.fn();
-    tasksScroll.scrollTo = scrollSpy;
-
-    // Wait past initial 260ms lock before scrolling
-    vi.useFakeTimers();
-    vi.advanceTimersByTime(350);
-
-    Object.defineProperty(tasksScroll, "scrollTop", { value: 120, writable: true, configurable: true });
-    fireEvent.scroll(tasksScroll);
-
-    expect(fixedHeaderCard.getAttribute("data-compact")).toBe("true");
-    expect(fixedHeaderCard.contains(screen.getByRole("tablist", { name: "Bloques horarios del turno" }))).toBe(true);
-
-    // Expanding manually restores full header and scrolls back to top
-    const expandBtn = screen.getByRole("button", { name: "Expandir resumen del turno" });
-    fireEvent.click(expandBtn);
-    expect(fixedHeaderCard.getAttribute("data-compact")).toBe("false");
+    // Clicking the compact counter smoothly returns to the top summary
+    fireEvent.click(screen.getByRole("button", { name: "Volver al resumen del turno" }));
     expect(scrollSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
 
-    // Switching shift tab resets scroll and keeps card expanded
-    vi.advanceTimersByTime(350);
-    Object.defineProperty(tasksScroll, "scrollTop", { value: 120, writable: true, configurable: true });
-    fireEvent.scroll(tasksScroll);
-    expect(fixedHeaderCard.getAttribute("data-compact")).toBe("true");
-
+    // Switching shift resets window scroll to top
     const tabs = screen.getAllByRole("tab");
     fireEvent.click(tabs[1]!);
-    expect(fixedHeaderCard.getAttribute("data-compact")).toBe("false");
     expect(scrollSpy).toHaveBeenCalledWith({ top: 0 });
-
-    vi.useRealTimers();
   });
 });
