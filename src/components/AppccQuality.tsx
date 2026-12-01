@@ -20,6 +20,7 @@ interface Props {
   buffetOpening: BuffetOpeningRecord;
   cameras?: CameraSpec[] | undefined;
   kitchenConfig?: KitchenConfig | undefined;
+  isMainAdmin?: boolean | undefined;
   onChange: (quality: QualityRecord) => void;
   onBuffetOpeningChange: (opening: BuffetOpeningRecord) => void;
   onGoControl: () => void;
@@ -47,6 +48,7 @@ export function AppccQuality({
   buffetOpening,
   cameras,
   kitchenConfig,
+  isMainAdmin = true,
   onChange,
   onBuffetOpeningChange,
   onGoControl,
@@ -108,27 +110,35 @@ export function AppccQuality({
           </div>
           {seasonalEnabled && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/50 px-3 py-2">
-              <span className="text-xs font-bold text-foreground">Temporada activa:</span>
-              <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Temporada de horarios de bufet">
-                {(["verano", "invierno"] as const).map((season) => {
-                  const active = buffetOpening.season === season;
-                  return (
-                    <button
-                      key={season}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onBuffetOpeningChange({ ...buffetOpening, season })}
-                      className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
-                        active
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-secondary text-secondary-foreground hover:bg-accent"
-                      }`}
-                    >
-                      {BUFFET_SEASON_LABELS[season]}
-                    </button>
-                  );
-                })}
-              </div>
+              <span className="text-xs font-bold text-foreground">
+                Temporada activa{isMainAdmin ? ":" : " (Admin):"}
+              </span>
+              {isMainAdmin ? (
+                <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Temporada de horarios de bufet">
+                  {(["verano", "invierno"] as const).map((season) => {
+                    const active = buffetOpening.season === season;
+                    return (
+                      <button
+                        key={season}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onBuffetOpeningChange({ ...buffetOpening, season })}
+                        className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                          active
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-secondary text-secondary-foreground hover:bg-accent"
+                        }`}
+                      >
+                        {BUFFET_SEASON_LABELS[season]}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="rounded-lg bg-secondary px-2.5 py-1 text-xs font-extrabold text-secondary-foreground">
+                  {BUFFET_SEASON_LABELS[buffetOpening.season]}
+                </span>
+              )}
             </div>
           )}
           <div>

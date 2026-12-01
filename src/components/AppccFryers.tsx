@@ -16,6 +16,7 @@ interface Props {
   dateKey: string;
   oilChangeDays?: number[] | undefined;
   warningPolars?: number | undefined;
+  isMainAdmin?: boolean | undefined;
   onChange: (fryers: FryerRecord[]) => void;
   onLimitChange: (limit: string) => void;
 }
@@ -26,6 +27,7 @@ export function AppccFryers({
   dateKey,
   oilChangeDays,
   warningPolars = 14,
+  isMainAdmin = true,
   onChange,
   onLimitChange,
 }: Props) {
@@ -49,19 +51,21 @@ export function AppccFryers({
           <span className="font-mono font-bold text-foreground">{warningPolars}%</span>, cambio al{" "}
           <span className="font-mono font-bold text-foreground">{displayLimit}%</span>
         </p>
-        <label className="flex shrink-0 items-center gap-2 text-xs font-bold text-foreground">
-          Límite (%)
-          <input
-            aria-label="Límite de componentes polares (%)"
-            type="text"
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder="20"
-            value={limit}
-            onChange={(e) => onLimitChange(sanitizeTemperatureInput(e.target.value))}
-            className="appcc-input w-20 py-1.5 text-right font-mono text-sm font-bold"
-          />
-        </label>
+        {isMainAdmin && (
+          <label className="flex shrink-0 items-center gap-2 text-xs font-bold text-foreground">
+            Límite (%)
+            <input
+              aria-label="Límite de componentes polares (%)"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="20"
+              value={limit}
+              onChange={(e) => onLimitChange(sanitizeTemperatureInput(e.target.value))}
+              className="appcc-input w-20 py-1.5 text-right font-mono text-sm font-bold"
+            />
+          </label>
+        )}
         {limitInvalid && (
           <p role="alert" className="w-full text-xs font-bold text-status-bad">
             Introduce un límite válido mayor que 0% y hasta 100%.
@@ -79,15 +83,19 @@ export function AppccFryers({
           return (
             <fieldset key={f.id} className="min-w-0 py-4 first:pt-0">
               <legend className="sr-only">Freidora {index + 1}</legend>
-              <label className="block text-sm font-semibold">
-                Nombre o zona de la freidora
-                <input
-                  aria-label={`Nombre freidora ${index + 1}`}
-                  className="appcc-input mt-1"
-                  value={f.name}
-                  onChange={(e) => update(f.id, { name: e.target.value })}
-                />
-              </label>
+              {isMainAdmin ? (
+                <label className="block text-sm font-semibold">
+                  Nombre o zona de la freidora
+                  <input
+                    aria-label={`Nombre freidora ${index + 1}`}
+                    className="appcc-input mt-1"
+                    value={f.name}
+                    onChange={(e) => update(f.id, { name: e.target.value })}
+                  />
+                </label>
+              ) : (
+                <p className="text-sm font-bold text-foreground">{f.name}</p>
+              )}
               <label className="appcc-row cursor-pointer text-sm">
                 <input
                   type="checkbox"
@@ -148,14 +156,16 @@ export function AppccFryers({
           );
         })}
       </div>
-      <Button
-        type="button"
-        variant="secondary"
-        onClick={() => onChange([...fryers, createFryer(crypto.randomUUID(), `Freidora ${fryers.length + 1}`)])}
-      >
-        <Plus />
-        Añadir freidora
-      </Button>
+      {isMainAdmin && (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => onChange([...fryers, createFryer(crypto.randomUUID(), `Freidora ${fryers.length + 1}`)])}
+        >
+          <Plus />
+          Añadir freidora
+        </Button>
+      )}
     </section>
   );
 }

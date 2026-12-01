@@ -33,6 +33,10 @@ import {
   type DailyArchiveRecord,
 } from "./daily-archive";
 import { normalizeOrdersDone } from "./kitchen-orders";
+import {
+  mergeSuppliersStateForNonAdmin,
+  redactSuppliersStateForNonAdmin,
+} from "./suppliers-data";
 import { normalizeSchedule, type KitchenSchedule } from "./kitchen-schedule";
 import {
   normalizeDismissedSuggestions,
@@ -46,6 +50,7 @@ export interface KitchenInfo {
   name: string;
   inviteCode: string;
   createdBy: string;
+  memberRole?: "admin" | "segundo" | undefined;
 }
 
 export interface KitchenMember {
@@ -54,6 +59,9 @@ export interface KitchenMember {
   fullName: string;
   role: "admin" | "segundo";
   mustChangePassword: boolean;
+  disabled: boolean;
+  tempPasswordExpiresAt?: string | null | undefined;
+  isOwner?: boolean | undefined;
   createdAt: string;
 }
 
@@ -687,7 +695,63 @@ export async function fetchKitchenById(kitchenId: string): Promise<KitchenInfo |
 }
 
 export function isKitchenMainAdmin(kitchen: KitchenInfo | null, userId: string): boolean {
-  return Boolean(kitchen && kitchen.createdBy === userId);
+  if (!kitchen) return false;
+  if (kitchen.memberRole) return kitchen.memberRole === "admin";
+  return kitchen.createdBy === userId;
+}
+
+/** Redacts admin-only pricing/economic fields from a `DailyDraft` for non-admin reads. */
+export function sanitizeDraftForNonAdminRead(draft: DailyDraft): DailyDraft {
+  if (!draft.suppliersState) return draft;
+  return {
+    ...draft,
+    suppliersState: redactSuppliersStateForNonAdmin(normalizeSuppliersState(draft.suppliersState)),
+  };
+}
+
+/**
+ * Reconciles a `DailyDraft` submitted by a non-admin (`segundo`):
+ * locks customization settings (`kitchenConfig`, `fryerLimit`, fryer equipment list/names,
+ * `jars.intervalDays`, `buffetOpening.season`) and merges `suppliersState` without pricing access.
+ */
+export function reconcileNonAdminDraftUpdate(
+  existing: DailyDraft,
+  incoming: DailyDraft,
+): DailyDraft {
+  const { kitchenConfig: _ignoredConfig, ...incomingRest } = incoming;
+  const incomingByFryerId = new Map(incoming.fryers.map((f) => [f.id, f]));
+  const reconciledFryers = existing.fryers.map((exFryer) => {
+    const inc = incomingByFryerId.get(exFryer.id);
+    if (!inc) return exFryer;
+    return {
+      ...exFryer,
+      filtered: inc.filtered,
+      polars: inc.polars,
+      lastChange: inc.lastChange,
+      nextChange: inc.nextChange,
+    };
+  });
+
+  const mergedSuppliers = mergeSuppliersStateForNonAdmin(
+    normalizeSuppliersState(existing.suppliersState),
+    normalizeSuppliersState(incoming.suppliersState),
+  );
+
+  return {
+    ...incomingRest,
+    ...(existing.kitchenConfig ? { kitchenConfig: existing.kitchenConfig } : {}),
+    fryerLimit: existing.fryerLimit,
+    fryers: reconciledFryers,
+    jars: {
+      ...incoming.jars,
+      intervalDays: existing.jars.intervalDays,
+    },
+    buffetOpening: {
+      ...incoming.buffetOpening,
+      season: existing.buffetOpening.season,
+    },
+    suppliersState: mergedSuppliers,
+  };
 }
 
 export async function logKitchenAccess(
@@ -912,6 +976,64 @@ export async function adminResetMemberPassword(
     throw new Error(await readApiError(res, "No se pudo restablecer la contraseña."));
   }
   return (await res.json()) as { member: KitchenMember; temporaryPassword: string };
+}
+
+export async function adminUpdateKitchenMember(
+  kitchenId: string,
+  memberId: string,
+  patch: { fullName?: string; role?: "admin" | "segundo"; disabled?: boolean },
+): Promise<KitchenMember> {
+  const res = await fetch(
+    `/api/kitchen/${encodeURIComponent(kitchenId)}/members/${encodeURIComponent(memberId)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "No se pudo actualizar el usuario."));
+  }
+  const data = (await res.json()) as { member?: KitchenMember };
+  if (!data.member) throw new Error("Respuesta inválida al actualizar el usuario.");
+  return data.member;
+}
+
+export async function adminRemoveKitchenMember(
+  kitchenId: string,
+  memberId: string,
+): Promise<void> {
+  const res = await fetch(
+    `/api/kitchen/${encodeURIComponent(kitchenId)}/members/${encodeURIComponent(memberId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "No se pudo expulsar al usuario."));
+  }
+}
+
+export async function adminRotateInviteCode(kitchenId: string): Promise<string> {
+  const res = await fetch(
+    `/api/kitchen/${encodeURIComponent(kitchenId)}/invite-code/rotate`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "No se pudo rotar el código de invitación."));
+  }
+  const data = (await res.json()) as { inviteCode?: string };
+  if (!data.inviteCode) throw new Error("Respuesta inválida al rotar el código.");
+  return data.inviteCode;
 }
 
 export async function fetchKitchenDailyRecords(

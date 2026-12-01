@@ -185,6 +185,9 @@ export function readCachedKitchen(userId: string): KitchenInfo | null {
         name: parsed.name,
         inviteCode: typeof parsed.inviteCode === "string" ? parsed.inviteCode : "",
         createdBy: parsed.createdBy,
+        ...(parsed.memberRole === "admin" || parsed.memberRole === "segundo"
+          ? { memberRole: parsed.memberRole }
+          : {}),
       };
     }
   } catch {

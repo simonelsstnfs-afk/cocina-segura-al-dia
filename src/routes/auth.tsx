@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   fetchAuthConfig,
   fetchCurrentUser,
+  recoverAccountWithCode,
   signInWithPassword,
   signUpWithPassword,
 } from "@/lib/auth-client";
@@ -48,6 +49,11 @@ function AuthPage() {
   const [showInviteSignup, setShowInviteSignup] = useState(() => Boolean(codigo));
   const [busy, setBusy] = useState(false);
   const [showResetHelp, setShowResetHelp] = useState(false);
+  const [showRecoveryForm, setShowRecoveryForm] = useState(false);
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryPasswordConfirm, setRecoveryPasswordConfirm] = useState("");
+  const [recovering, setRecovering] = useState(false);
 
   useEffect(() => {
     if (codigo) {
@@ -133,6 +139,42 @@ function AuthPage() {
       toast.error(err instanceof Error ? err.message : "No se pudo completar el acceso.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleRecoverySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = email.trim();
+    const cleanCode = recoveryCodeInput.trim();
+    if (!cleanEmail) {
+      toast.error("Escribe tu correo electrónico de Admin arriba o en el formulario.");
+      return;
+    }
+    if (!cleanCode) {
+      toast.error("Introduce uno de tus códigos de recuperación de Admin.");
+      return;
+    }
+    if (recoveryPassword.length < minPasswordLength) {
+      toast.error(`La nueva contraseña debe tener al menos ${minPasswordLength} caracteres.`);
+      return;
+    }
+    if (recoveryPassword !== recoveryPasswordConfirm) {
+      toast.error("Las contraseñas no coinciden.");
+      return;
+    }
+    setRecovering(true);
+    try {
+      await recoverAccountWithCode({
+        email: cleanEmail,
+        recoveryCode: cleanCode,
+        newPassword: recoveryPassword,
+      });
+      toast.success("Cuenta recuperada ✓ Sesión iniciada con tu nueva contraseña.");
+      await navigate({ to: "/", replace: true });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo validar el código de recuperación.");
+    } finally {
+      setRecovering(false);
     }
   };
 
@@ -278,15 +320,71 @@ function AuthPage() {
                 ¿Olvidaste tu contraseña?
               </button>
               {showResetHelp && (
-                <div className="rounded-xl border border-border bg-muted/50 px-3 py-2.5 text-left text-xs text-muted-foreground">
-                  <p className="flex items-center gap-1.5 font-bold text-foreground">
-                    <KeyRound className="size-3.5 shrink-0 text-primary" />
-                    Recuperación por Jefe de Cocina (Admin)
-                  </p>
-                  <p className="mt-1">
-                    Pide al Jefe de Cocina que genere una nueva clave temporal desde{" "}
-                    <strong className="text-foreground">Control → Gestión de accesos</strong>.
-                  </p>
+                <div className="space-y-2.5 rounded-xl border border-border bg-muted/50 px-3 py-2.5 text-left text-xs text-muted-foreground">
+                  <div>
+                    <p className="flex items-center gap-1.5 font-bold text-foreground">
+                      <KeyRound className="size-3.5 shrink-0 text-primary" />
+                      Recuperación por Jefe de Cocina (Admin)
+                    </p>
+                    <p className="mt-1">
+                      Pide al Jefe de Cocina que genere una nueva clave temporal desde{" "}
+                      <strong className="text-foreground">Control → Gestión de accesos</strong>.
+                    </p>
+                  </div>
+                  <div className="border-t border-border/60 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRecoveryForm((prev) => !prev)}
+                      className="font-bold text-primary underline underline-offset-2"
+                    >
+                      {showRecoveryForm
+                        ? "Ocultar recuperación de Admin"
+                        : "Soy Jefe de Cocina (Admin) y tengo un código de recuperación"}
+                    </button>
+                    {showRecoveryForm && (
+                      <form onSubmit={handleRecoverySubmit} className="mt-2.5 space-y-2">
+                        <input
+                          type="email"
+                          required
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="Correo electrónico de Admin"
+                          className="appcc-input py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={recoveryCodeInput}
+                          onChange={(e) => setRecoveryCodeInput(e.target.value.toUpperCase())}
+                          placeholder="Código de recuperación (ej: ABCD-EFGH-JKLM)"
+                          autoCapitalize="characters"
+                          className="appcc-input py-1.5 font-mono text-xs font-bold tracking-wider uppercase"
+                        />
+                        <input
+                          type="password"
+                          required
+                          autoComplete="new-password"
+                          value={recoveryPassword}
+                          onChange={(e) => setRecoveryPassword(e.target.value)}
+                          placeholder={`Nueva contraseña (mínimo ${minPasswordLength} caracteres)`}
+                          className="appcc-input py-1.5 text-xs"
+                        />
+                        <input
+                          type="password"
+                          required
+                          autoComplete="new-password"
+                          value={recoveryPasswordConfirm}
+                          onChange={(e) => setRecoveryPasswordConfirm(e.target.value)}
+                          placeholder="Repite la nueva contraseña"
+                          className="appcc-input py-1.5 text-xs"
+                        />
+                        <button type="submit" disabled={recovering} className="appcc-btn-primary py-2 text-xs">
+                          {recovering ? "VERIFICANDO CÓDIGO..." : "RESTABLECER CONTRASEÑA ADMIN"}
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 </div>
               )}
 

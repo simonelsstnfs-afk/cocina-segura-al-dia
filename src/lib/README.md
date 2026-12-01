@@ -24,18 +24,18 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
 - **`suppliers-data.ts`**:
   - Types: `SupplierCategory`, `SupplierProduct`, `SupplierProfile`, `OrderLineItem`, `PurchaseRecord`, `SuppliersWorkspaceState`, `SupplierSpendRow`, `EconomicSummary`
   - Constants: `SUPPLIER_CATEGORY_LABELS`, `PRODUCT_UNIT_OPTIONS`
-  - Functions: `formatWeekdaysSummary`, `createDefaultSuppliersState`, `normalizeSuppliersState`, `supplierProfilesToOrderRules`, `sanitizeWhatsAppPhone`, `calculateOrderEstimatedTotal`, `buildWhatsAppOrderMessage`, `buildWhatsAppUrl`, `computeEconomicSummary`, `buildPurchasesCsv`
+  - Functions: `formatWeekdaysSummary`, `createDefaultSuppliersState`, `normalizeSuppliersState`, `redactSuppliersStateForNonAdmin`, `mergeSuppliersStateForNonAdmin`, `supplierProfilesToOrderRules`, `sanitizeWhatsAppPhone`, `calculateOrderEstimatedTotal`, `buildWhatsAppOrderMessage`, `buildWhatsAppUrl`, `computeEconomicSummary`, `buildPurchasesCsv`
 - **`date-keys.ts`**:
   - Functions: `parseDateKeyStrict`, `isValidDateKey`, `formatDateKeyLocal`, `addDaysToDateKeyStrict`, `daysBetweenDateKeysStrict`, `getWeekdayFromDateKeyStrict`
 - **`kitchen-sync.ts`**:
   - Types & Errors: `KitchenInfo`, `KitchenMember`, `AccessEventType`, `KitchenAccessLog`, `KitchenRemoteState`, `KitchenSyncConflictError`
-  - Functions: `formatUserIdentity`, `normalizeDraftForDay`, `normalizeHistoryList`, `applyPeriodicTaskLastDoneToDraft`, `applyJarsUpdateToDraft`, `applyShowCookingUpdateToDraft`, `mergeShiftHistories`, `mergeDailyDrafts`, `fetchUserKitchen`, `fetchKitchenById`, `isKitchenMainAdmin`, `logKitchenAccess`, `fetchKitchenAccessLogs`, `createSharedKitchen`, `joinSharedKitchen`, `fetchKitchenState`, `fetchKitchenDailyRecords`, `uploadIncidentPhoto`, `saveKitchenState`, `fetchKitchenMembers`, `adminCreateKitchenMember`, `adminResetMemberPassword`, `signOutCleanly`
+  - Functions: `formatUserIdentity`, `normalizeDraftForDay`, `normalizeHistoryList`, `applyPeriodicTaskLastDoneToDraft`, `applyJarsUpdateToDraft`, `applyShowCookingUpdateToDraft`, `mergeShiftHistories`, `mergeDailyDrafts`, `sanitizeDraftForNonAdminRead`, `reconcileNonAdminDraftUpdate`, `fetchUserKitchen`, `fetchKitchenById`, `isKitchenMainAdmin`, `logKitchenAccess`, `fetchKitchenAccessLogs`, `createSharedKitchen`, `joinSharedKitchen`, `fetchKitchenState`, `fetchKitchenDailyRecords`, `uploadIncidentPhoto`, `saveKitchenState`, `fetchKitchenMembers`, `adminCreateKitchenMember`, `adminResetMemberPassword`, `adminUpdateKitchenMember`, `adminRemoveKitchenMember`, `adminRotateInviteCode`, `signOutCleanly`
 - **`daily-archive.ts`**:
   - Types: `DailyRecordGroupSnapshot`, `DailyArchiveRecord`
   - Functions: `buildDailyArchiveSnapshot`, `hasDailyArchiveActivity`, `normalizeDailyArchiveRecord`, `buildOnDemandSanidadReport`, `buildOnDemandSanidadCsv`
 - **`auth-client.ts`**:
-  - Types & Constants: `AppUser`, `AuthConfig`, `AUTH_CHANGE_EVENT`
-  - Functions: `fetchAuthConfig`, `fetchCurrentUser`, `signInWithPassword`, `signUpWithPassword`, `changeOwnPassword`, `signOutAccount`
+  - Types & Constants: `AppUser`, `AuthConfig`, `UserSessionInfo`, `AUTH_CHANGE_EVENT`
+  - Functions: `fetchAuthConfig`, `fetchCurrentUser`, `signInWithPassword`, `signUpWithPassword`, `changeOwnPassword`, `fetchActiveSessions`, `revokeOtherSessions`, `fetchRecoveryCodesStatus`, `regenerateRecoveryCodes`, `recoverAccountWithCode`, `signOutAccount`
 - **`error-capture.ts`**:
   - Functions: `describeError`, `consumeLastCapturedError`
 - **`error-page.ts`**:
@@ -73,7 +73,7 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
 - **Fryer oil-change cadence (`appcc-data.ts:isOilChangeDay`, `appcc-data.ts:getFryerStatus`)**: Scheduled oil-change days are Thursday (`4`) and Sunday (`0`), and polar percentage thresholds flag warning from `14%` and mandatory change at `limit` (default `"20"`).
 - **Show cooking cleaning cadence (`appcc-data.ts:SHOW_COOKING_CLEANING_DAYS`)**: Default cleaning interval is `15` days when `nextCleaning` is not explicitly set.
 - **Schedule date keys and overrides (`kitchen-schedule.ts:normalizeSchedule`, `kitchen-schedule.ts:resolveDaySchedule`)**: Override keys must match `YYYY-MM-DD`, weekdays are deduplicated integers `0..6`, and `resolveDaySchedule` defaults shifts to `"segundo"` only when `"segundo"` is the sole working chef.
-- **Admin access check (`kitchen-sync.ts:isKitchenMainAdmin`)**: Main admin status holds only when `kitchen.createdBy === userId`.
+- **Admin access check (`kitchen-sync.ts:isKitchenMainAdmin`)**: Main admin status holds when `kitchen.memberRole === "admin"`, falling back to `kitchen.createdBy === userId` when `memberRole` is absent. Non-admin reads and updates redact pricing/budgets and reconcile customization locks via `sanitizeDraftForNonAdminRead`, `reconcileNonAdminDraftUpdate`, `redactSuppliersStateForNonAdmin`, and `mergeSuppliersStateForNonAdmin`.
 - **Stable checklist keys and camera bounds (`kitchen-config.ts:resolveChecklistGroups`, `kitchen-config.ts:normalizeKitchenConfig`)**: Built-in tasks preserve stable `itemKeys` (`${group.id}:${idx}`), custom tasks prefix `"custom:"`, and custom cameras prefix `"custom_cam:"` with `min < max` in `[-60, 150]`.
 - **Periodic cadence & reminder rules (`periodic-tasks.ts:PERIODIC_UPCOMING_WINDOW_DAYS`, `reminders-engine.ts:buildAutomaticReminders`, `timeline-blocks.ts:resolveTimelineBlocks`)**: Upcoming periodic window is `2` days; periodic groups are always forced into `"tarde_revision"` in `resolveTimelineBlocks`; `buildAutomaticReminders` suppresses `"auto-show-cooking"` when `"checkQuincenal:4"` is emitted.
 - **Suppliers log cap (`suppliers-data.ts:normalizeSuppliersState`)**: Caps `purchaseLog` at `MAX_PURCHASE_LOG_ENTRIES` (`300`) and validates amounts in `[0, 1_000_000]`.

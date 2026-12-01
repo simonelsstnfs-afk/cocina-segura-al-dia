@@ -14,6 +14,16 @@ export interface AuthConfig {
   minPasswordLength: number;
 }
 
+export interface UserSessionInfo {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  lastSeenAt: string;
+  userAgent: string;
+  ipAddress: string;
+  isCurrent: boolean;
+}
+
 const DEFAULT_AUTH_CONFIG: AuthConfig = {
   publicSignupEnabled: false,
   requiresInviteCode: true,
@@ -206,6 +216,87 @@ export async function changeOwnPassword(
   const data = (await res.json()) as { user?: unknown };
   const user = toAppUser(data?.user);
   if (!user) throw new Error("Respuesta inválida al cambiar contraseña.");
+  writeCachedUser(user);
+  notifyAuthChanged();
+  return user;
+}
+
+export async function fetchActiveSessions(): Promise<UserSessionInfo[]> {
+  const res = await fetch("/api/auth/sessions", {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, "No se pudieron consultar las sesiones."));
+  }
+  const data = (await res.json()) as { sessions?: UserSessionInfo[] };
+  return Array.isArray(data.sessions) ? data.sessions : [];
+}
+
+export async function revokeOtherSessions(): Promise<number> {
+  const res = await fetch("/api/auth/sessions/revoke-others", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, "No se pudieron cerrar las otras sesiones."));
+  }
+  const data = (await res.json()) as { revoked?: number };
+  return typeof data.revoked === "number" ? data.revoked : 0;
+}
+
+export async function fetchRecoveryCodesStatus(): Promise<number> {
+  const res = await fetch("/api/auth/recovery-codes", {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, "No se pudo consultar el estado de recuperación."));
+  }
+  const data = (await res.json()) as { remainingCount?: number };
+  return typeof data.remainingCount === "number" ? data.remainingCount : 0;
+}
+
+export async function regenerateRecoveryCodes(
+  currentPassword: string,
+): Promise<{ codes: string[]; remainingCount: number }> {
+  const res = await fetch("/api/auth/recovery-codes/regenerate", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ currentPassword }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, "No se pudieron generar los códigos de recuperación."));
+  }
+  const data = (await res.json()) as { codes?: string[]; remainingCount?: number };
+  return {
+    codes: Array.isArray(data.codes) ? data.codes : [],
+    remainingCount: typeof data.remainingCount === "number" ? data.remainingCount : 0,
+  };
+}
+
+export async function recoverAccountWithCode(input: {
+  email: string;
+  recoveryCode: string;
+  newPassword: string;
+}): Promise<AppUser> {
+  const res = await fetch("/api/auth/recover-with-code", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, "No se pudo recuperar la cuenta."));
+  }
+  const data = (await res.json()) as { user?: unknown };
+  const user = toAppUser(data?.user);
+  if (!user) throw new Error("Respuesta inválida al recuperar cuenta.");
   writeCachedUser(user);
   notifyAuthChanged();
   return user;

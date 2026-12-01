@@ -554,6 +554,7 @@ export function ZonesExplorer({
           dateKey={draft.dateKey}
           oilChangeDays={kitchenConfig?.hotelOps?.fryerOilChangeDays}
           warningPolars={kitchenConfig?.hotelOps?.fryerWarningPolars}
+          isMainAdmin={isMainAdmin}
           onChange={onFryersChange}
           onLimitChange={onFryerLimitChange}
         />
@@ -600,7 +601,12 @@ export function ZonesExplorer({
       )}
 
       {showJarsSection && (
-        <AppccJars jars={draft.jars} dateKey={draft.dateKey} onChange={onJarsChange} />
+        <AppccJars
+          jars={draft.jars}
+          dateKey={draft.dateKey}
+          isMainAdmin={isMainAdmin}
+          onChange={onJarsChange}
+        />
       )}
 
       {selectedZone === "freidoras" && (
@@ -610,6 +616,7 @@ export function ZonesExplorer({
           dateKey={draft.dateKey}
           oilChangeDays={kitchenConfig?.hotelOps?.fryerOilChangeDays}
           warningPolars={kitchenConfig?.hotelOps?.fryerWarningPolars}
+          isMainAdmin={isMainAdmin}
           onChange={onFryersChange}
           onLimitChange={onFryerLimitChange}
         />
@@ -621,6 +628,7 @@ export function ZonesExplorer({
           buffetOpening={draft.buffetOpening}
           cameras={effectiveCameras}
           kitchenConfig={kitchenConfig}
+          isMainAdmin={isMainAdmin}
           onChange={onQualityChange}
           onBuffetOpeningChange={onBuffetOpeningChange}
           onGoControl={onGoControl}

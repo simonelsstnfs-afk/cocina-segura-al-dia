@@ -207,10 +207,10 @@ export function SuppliersWorkspace({
     if (!cleanName) return;
     const parsedQty = parseOptionalEuro(quickItemQty);
     const qty = parsedQty !== undefined && parsedQty > 0 ? parsedQty : 1;
-    const price = parseOptionalEuro(quickItemPrice);
+    const price = isMainAdmin ? parseOptionalEuro(quickItemPrice) : undefined;
 
     let productId: string | undefined;
-    if (quickSaveToCatalog && isMainAdmin) {
+    if (quickSaveToCatalog) {
       productId = `prod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
       const newProd: SupplierProduct = {
         id: productId,
@@ -389,7 +389,7 @@ export function SuppliersWorkspace({
     const cleanName = newProdName.trim();
     if (!cleanName) return;
     const qty = parseOptionalEuro(newProdQty);
-    const price = parseOptionalEuro(newProdPrice);
+    const price = isMainAdmin ? parseOptionalEuro(newProdPrice) : undefined;
     const prod: SupplierProduct = {
       id: `prod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       name: cleanName,
@@ -640,7 +640,7 @@ export function SuppliersWorkspace({
                   <div className="divide-y divide-border rounded-xl border border-border bg-card px-3">
                     {currentLines.map((line, idx) => {
                       const lineTotal =
-                        line.unitPriceEur !== undefined
+                        isMainAdmin && line.unitPriceEur !== undefined
                           ? Math.round(line.qty * line.unitPriceEur * 100) / 100
                           : null;
                       return (
@@ -654,10 +654,10 @@ export function SuppliersWorkspace({
                             <p className="text-xs font-bold text-foreground">{line.name}</p>
                             <p className="text-[11px] text-muted-foreground">
                               Unidad: {line.unit}
-                              {line.unitPriceEur !== undefined && (
+                              {isMainAdmin && line.unitPriceEur !== undefined && (
                                 <> · {line.unitPriceEur.toFixed(2)} €/{line.unit}</>
                               )}
-                              {lineTotal !== null && line.qty > 0 && (
+                              {isMainAdmin && lineTotal !== null && line.qty > 0 && (
                                 <span className="font-mono font-bold text-foreground">
                                   {" "}
                                   = {lineTotal.toFixed(2)} €
@@ -729,7 +729,7 @@ export function SuppliersWorkspace({
                       value={quickItemName}
                       onChange={(e) => setQuickItemName(e.target.value)}
                       placeholder="Artículo (ej: Tomate rama, Solomillo…)"
-                      className="appcc-input text-xs sm:col-span-5"
+                      className={`appcc-input text-xs ${isMainAdmin ? "sm:col-span-5" : "sm:col-span-8"}`}
                     />
                     <input
                       type="number"
@@ -751,29 +751,27 @@ export function SuppliersWorkspace({
                         </option>
                       ))}
                     </select>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={quickItemPrice}
-                      onChange={(e) => setQuickItemPrice(e.target.value)}
-                      placeholder="€/ud opc."
-                      className="appcc-input font-mono text-xs sm:col-span-3"
-                    />
+                    {isMainAdmin && (
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={quickItemPrice}
+                        onChange={(e) => setQuickItemPrice(e.target.value)}
+                        placeholder="€/ud opc."
+                        className="appcc-input font-mono text-xs sm:col-span-3"
+                      />
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    {isMainAdmin ? (
-                      <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-                        <input
-                          type="checkbox"
-                          checked={quickSaveToCatalog}
-                          onChange={(e) => setQuickSaveToCatalog(e.target.checked)}
-                          className="size-4 accent-primary"
-                        />
-                        Guardar también en el catálogo de {selectedSupplier.name}
-                      </label>
-                    ) : (
-                      <span />
-                    )}
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={quickSaveToCatalog}
+                        onChange={(e) => setQuickSaveToCatalog(e.target.checked)}
+                        className="size-4 accent-primary"
+                      />
+                      Guardar también en el catálogo de {selectedSupplier.name}
+                    </label>
                     <button
                       type="submit"
                       className="inline-flex items-center gap-1 rounded-lg bg-secondary px-3 py-1.5 text-xs font-extrabold text-secondary-foreground hover:bg-accent"
@@ -801,9 +799,11 @@ export function SuppliersWorkspace({
                   <span className="font-semibold text-muted-foreground">
                     Artículos en pedido: <strong className="text-foreground">{activeOrderLines.length}</strong>
                   </span>
-                  <span className="font-mono font-extrabold text-foreground">
-                    Total estimado: {estimatedOrderTotal.toFixed(2)} €
-                  </span>
+                  {isMainAdmin && (
+                    <span className="font-mono font-extrabold text-foreground">
+                      Total estimado: {estimatedOrderTotal.toFixed(2)} €
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid gap-2 sm:grid-cols-3">
@@ -849,19 +849,17 @@ export function SuppliersWorkspace({
                   Configura WhatsApp, días de pedido, hora de aviso y lista de artículos habituales.
                 </p>
               </div>
-              {isMainAdmin && (
-                <button
-                  type="button"
-                  onClick={() => (showSupplierForm ? setShowSupplierForm(false) : openNewSupplierForm())}
-                  className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-extrabold text-primary-foreground"
-                >
-                  {showSupplierForm ? <X className="size-3.5" /> : <Plus className="size-3.5" />}
-                  {showSupplierForm ? "Cerrar" : "Nuevo proveedor"}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => (showSupplierForm ? setShowSupplierForm(false) : openNewSupplierForm())}
+                className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-extrabold text-primary-foreground"
+              >
+                {showSupplierForm ? <X className="size-3.5" /> : <Plus className="size-3.5" />}
+                {showSupplierForm ? "Cerrar" : "Nuevo proveedor"}
+              </button>
             </div>
 
-            {showSupplierForm && isMainAdmin && (
+            {showSupplierForm && (
               <form
                 onSubmit={handleSaveSupplier}
                 className="space-y-2.5 rounded-xl border border-primary/30 bg-primary/5 p-3"
@@ -1040,49 +1038,47 @@ export function SuppliersWorkspace({
                     </div>
                   </div>
 
-                  {isMainAdmin && (
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onStateChange({
-                            ...state,
-                            suppliers: state.suppliers.map((item) =>
-                              item.id === sup.id ? { ...item, active: !item.active } : item,
-                            ),
-                          })
-                        }
-                        className={`rounded-lg px-2 py-1 text-[11px] font-extrabold ${
-                          sup.active
-                            ? "bg-status-ok-bg text-status-ok"
-                            : "bg-secondary text-secondary-foreground"
-                        }`}
-                      >
-                        {sup.active ? "Activo" : "Pausado"}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Editar proveedor ${sup.name}`}
-                        onClick={() => startEditSupplier(sup)}
-                        className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-primary"
-                      >
-                        <Pencil className="size-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Borrar proveedor ${sup.name}`}
-                        onClick={() =>
-                          onStateChange({
-                            ...state,
-                            suppliers: state.suppliers.filter((item) => item.id !== sup.id),
-                          })
-                        }
-                        className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-destructive"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onStateChange({
+                          ...state,
+                          suppliers: state.suppliers.map((item) =>
+                            item.id === sup.id ? { ...item, active: !item.active } : item,
+                          ),
+                        })
+                      }
+                      className={`rounded-lg px-2 py-1 text-[11px] font-extrabold ${
+                        sup.active
+                          ? "bg-status-ok-bg text-status-ok"
+                          : "bg-secondary text-secondary-foreground"
+                      }`}
+                    >
+                      {sup.active ? "Activo" : "Pausado"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Editar proveedor ${sup.name}`}
+                      onClick={() => startEditSupplier(sup)}
+                      className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-primary"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Borrar proveedor ${sup.name}`}
+                      onClick={() =>
+                        onStateChange({
+                          ...state,
+                          suppliers: state.suppliers.filter((item) => item.id !== sup.id),
+                        })
+                      }
+                      className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="border-t border-border pt-2">
@@ -1112,72 +1108,71 @@ export function SuppliersWorkspace({
                                 <p className="font-bold text-foreground">{prod.name}</p>
                                 <p className="text-[11px] text-muted-foreground">
                                   Habitual: {prod.defaultQty} {prod.unit}
-                                  {prod.unitPriceEur !== undefined &&
+                                  {isMainAdmin &&
+                                    prod.unitPriceEur !== undefined &&
                                     ` · ${prod.unitPriceEur.toFixed(2)} €/${prod.unit}`}
                                 </p>
                               </div>
-                              {isMainAdmin && (
-                                <button
-                                  type="button"
-                                  aria-label={`Quitar ${prod.name}`}
-                                  onClick={() =>
-                                    onStateChange({
-                                      ...state,
-                                      suppliers: state.suppliers.map((item) =>
-                                        item.id === sup.id
-                                          ? {
-                                              ...item,
-                                              products: item.products.filter(
-                                                (p) => p.id !== prod.id,
-                                              ),
-                                            }
-                                          : item,
-                                      ),
-                                    })
-                                  }
-                                  className="rounded-lg p-1 text-muted-foreground hover:text-destructive"
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                aria-label={`Quitar ${prod.name}`}
+                                onClick={() =>
+                                  onStateChange({
+                                    ...state,
+                                    suppliers: state.suppliers.map((item) =>
+                                      item.id === sup.id
+                                        ? {
+                                            ...item,
+                                            products: item.products.filter(
+                                              (p) => p.id !== prod.id,
+                                            ),
+                                          }
+                                        : item,
+                                    ),
+                                  })
+                                }
+                                className="rounded-lg p-1 text-muted-foreground hover:text-destructive"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
                             </div>
                           ))}
                         </div>
                       )}
 
-                      {isMainAdmin && (
-                        <form
-                          onSubmit={(e) => handleAddProductToSupplier(e, sup.id)}
-                          className="grid grid-cols-1 gap-1.5 rounded-xl border border-border bg-muted/30 p-2.5 sm:grid-cols-12"
+                      <form
+                        onSubmit={(e) => handleAddProductToSupplier(e, sup.id)}
+                        className="grid grid-cols-1 gap-1.5 rounded-xl border border-border bg-muted/30 p-2.5 sm:grid-cols-12"
+                      >
+                        <input
+                          type="text"
+                          value={newProdName}
+                          onChange={(e) => setNewProdName(e.target.value)}
+                          placeholder="Nuevo artículo…"
+                          className={`appcc-input text-xs ${isMainAdmin ? "sm:col-span-4" : "sm:col-span-6"}`}
+                          required
+                        />
+                        <input
+                          type="number"
+                          min={0.1}
+                          step="any"
+                          value={newProdQty}
+                          onChange={(e) => setNewProdQty(e.target.value)}
+                          placeholder="Cant."
+                          className="appcc-input font-mono text-xs sm:col-span-2"
+                        />
+                        <select
+                          value={newProdUnit}
+                          onChange={(e) => setNewProdUnit(e.target.value)}
+                          className="appcc-input text-xs sm:col-span-2"
                         >
-                          <input
-                            type="text"
-                            value={newProdName}
-                            onChange={(e) => setNewProdName(e.target.value)}
-                            placeholder="Nuevo artículo…"
-                            className="appcc-input text-xs sm:col-span-4"
-                            required
-                          />
-                          <input
-                            type="number"
-                            min={0.1}
-                            step="any"
-                            value={newProdQty}
-                            onChange={(e) => setNewProdQty(e.target.value)}
-                            placeholder="Cant."
-                            className="appcc-input font-mono text-xs sm:col-span-2"
-                          />
-                          <select
-                            value={newProdUnit}
-                            onChange={(e) => setNewProdUnit(e.target.value)}
-                            className="appcc-input text-xs sm:col-span-2"
-                          >
-                            {PRODUCT_UNIT_OPTIONS.map((u) => (
-                              <option key={u} value={u}>
-                                {u}
-                              </option>
-                            ))}
-                          </select>
+                          {PRODUCT_UNIT_OPTIONS.map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                        {isMainAdmin && (
                           <input
                             type="text"
                             inputMode="decimal"
@@ -1186,14 +1181,14 @@ export function SuppliersWorkspace({
                             placeholder="€ / ud"
                             className="appcc-input font-mono text-xs sm:col-span-2"
                           />
-                          <button
-                            type="submit"
-                            className="rounded-lg bg-primary px-2.5 py-1.5 text-xs font-extrabold text-primary-foreground sm:col-span-2"
-                          >
-                            + Añadir
-                          </button>
-                        </form>
-                      )}
+                        )}
+                        <button
+                          type="submit"
+                          className="rounded-lg bg-primary px-2.5 py-1.5 text-xs font-extrabold text-primary-foreground sm:col-span-2"
+                        >
+                          + Añadir
+                        </button>
+                      </form>
                     </div>
                   )}
                 </div>

@@ -556,3 +556,94 @@ export function buildPurchasesCsv(log: ReadonlyArray<PurchaseRecord>): string {
 
   return `\uFEFF${[header, ...rows].join("\r\n")}`;
 }
+
+/**
+ * Strips all pricing, monthly budget, and invoice data from `SuppliersWorkspaceState`
+ * before sending it to a non-admin (`segundo`) client.
+ */
+export function redactSuppliersStateForNonAdmin(
+  state: SuppliersWorkspaceState,
+): SuppliersWorkspaceState {
+  return {
+    version: 1,
+    suppliers: state.suppliers.map((sup) => ({
+      ...sup,
+      products: sup.products.map(({ unitPriceEur: _price, ...prod }) => ({ ...prod })),
+    })),
+    monthlyBudgetEur: null,
+    purchaseLog: state.purchaseLog.map((record) => {
+      const {
+        actualTotalEur: _actual,
+        invoiceRef: _inv,
+        ...rest
+      } = record;
+      return {
+        ...rest,
+        estimatedTotalEur: 0,
+        items: record.items.map(({ unitPriceEur: _itemPrice, ...item }) => ({ ...item })),
+      };
+    }),
+  };
+}
+
+/**
+ * Reconciles a non-admin (`segundo`) update to `SuppliersWorkspaceState`:
+ * allows operational supplier/catalog edits and appending new purchase orders while
+ * preserving existing product prices, `monthlyBudgetEur`, and historical economic records.
+ */
+export function mergeSuppliersStateForNonAdmin(
+  existing: SuppliersWorkspaceState,
+  incoming: SuppliersWorkspaceState,
+): SuppliersWorkspaceState {
+  const priceByProductId = new Map<string, number>();
+  const priceByProductName = new Map<string, number>();
+
+  for (const sup of existing.suppliers) {
+    for (const prod of sup.products) {
+      if (prod.unitPriceEur !== undefined) {
+        priceByProductId.set(`${sup.id}::${prod.id}`, prod.unitPriceEur);
+        priceByProductName.set(`${sup.id}::${prod.name.trim().toLowerCase()}`, prod.unitPriceEur);
+      }
+    }
+  }
+
+  const mergedSuppliers: SupplierProfile[] = incoming.suppliers.map((sup) => ({
+    ...sup,
+    products: sup.products.map(({ unitPriceEur: _clientPrice, ...prod }) => {
+      const preservedPrice = priceByProductId.get(`${sup.id}::${prod.id}`);
+      return preservedPrice !== undefined
+        ? { ...prod, unitPriceEur: preservedPrice }
+        : { ...prod };
+    }),
+  }));
+
+  const existingIds = new Set(existing.purchaseLog.map((r) => r.id));
+  const newlyAdded: PurchaseRecord[] = [];
+  for (const record of incoming.purchaseLog) {
+    if (existingIds.has(record.id)) continue;
+    existingIds.add(record.id);
+    const enrichedItems: OrderLineItem[] = record.items.map(
+      ({ unitPriceEur: _clientItemPrice, ...item }) => {
+        const matchedPrice =
+          (item.productId
+            ? priceByProductId.get(`${record.supplierId}::${item.productId}`)
+            : undefined) ??
+          priceByProductName.get(`${record.supplierId}::${item.name.trim().toLowerCase()}`);
+        return matchedPrice !== undefined ? { ...item, unitPriceEur: matchedPrice } : { ...item };
+      },
+    );
+    const { actualTotalEur: _actual, invoiceRef: _inv, ...rest } = record;
+    newlyAdded.push({
+      ...rest,
+      items: enrichedItems,
+      estimatedTotalEur: calculateOrderEstimatedTotal(enrichedItems),
+    });
+  }
+
+  return {
+    version: 1,
+    suppliers: mergedSuppliers,
+    monthlyBudgetEur: existing.monthlyBudgetEur,
+    purchaseLog: [...newlyAdded, ...existing.purchaseLog].slice(0, MAX_PURCHASE_LOG_ENTRIES),
+  };
+}

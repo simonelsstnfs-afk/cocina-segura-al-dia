@@ -84,6 +84,7 @@ interface TimelineAssistantProps {
   nowMinutes?: number | undefined;
   fechaTexto: string;
   userIdentity: string;
+  isMainAdmin?: boolean | undefined;
   schedule: KitchenSchedule;
   progress: { completed: number; total: number; percent: number };
   outOfRange: Array<{ camera: CameraSpec; value: string }>;
@@ -252,6 +253,7 @@ export function TimelineAssistant({
   nowMinutes,
   fechaTexto,
   userIdentity,
+  isMainAdmin = true,
   schedule,
   progress,
   outOfRange,
@@ -910,6 +912,7 @@ export function TimelineAssistant({
             dateKey={draft.dateKey}
             oilChangeDays={hotelOps.fryerOilChangeDays}
             warningPolars={hotelOps.fryerWarningPolars}
+            isMainAdmin={isMainAdmin}
             onChange={onFryersChange}
             onLimitChange={onFryerLimitChange}
           />
@@ -1216,7 +1219,12 @@ export function TimelineAssistant({
           isComplete={jarsComplete}
           defaultOpen={false}
         >
-          <AppccJars jars={draft.jars} dateKey={draft.dateKey} onChange={onJarsChange} />
+          <AppccJars
+            jars={draft.jars}
+            dateKey={draft.dateKey}
+            isMainAdmin={isMainAdmin}
+            onChange={onJarsChange}
+          />
         </OperationalAccordion>
       )}
     </div>

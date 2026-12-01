@@ -20,7 +20,8 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { AppccAdminPanel } from "@/components/AppccAdminPanel";
 import { AppccAuditHistoryView } from "@/components/AppccAuditHistoryView";
 import type { PwaAlertsController } from "@/hooks/usePwaAlerts";
@@ -35,6 +36,11 @@ import {
   type ShiftId,
 } from "@/lib/appcc-data";
 import { computeEquipmentReincidence } from "@/lib/audit-history";
+import {
+  fetchActiveSessions,
+  revokeOtherSessions,
+  type UserSessionInfo,
+} from "@/lib/auth-client";
 import type { DailyArchiveRecord } from "@/lib/daily-archive";
 import type { ChefRole, KitchenSchedule } from "@/lib/kitchen-schedule";
 import type { KitchenAccessLog } from "@/lib/kitchen-sync";
@@ -85,6 +91,7 @@ interface AppccControlTabProps {
   ) => void;
   onSave: () => void;
   onCopyInvite: () => void;
+  onRotateInviteCode?: (() => Promise<string>) | undefined;
   onSignOut: () => void;
 }
 
@@ -128,9 +135,28 @@ export function AppccControlTab({
   onExportAuditRange,
   onSave,
   onCopyInvite,
+  onRotateInviteCode,
   onSignOut,
 }: AppccControlTabProps) {
   const [showAuditHistory, setShowAuditHistory] = useState(false);
+  const [confirmRotateInvite, setConfirmRotateInvite] = useState(false);
+  const [rotatingInvite, setRotatingInvite] = useState(false);
+  const [sessions, setSessions] = useState<UserSessionInfo[] | null>(null);
+  const [revokingOthers, setRevokingOthers] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchActiveSessions()
+      .then((rows) => {
+        if (active) setSessions(rows);
+      })
+      .catch(() => {
+        if (active) setSessions(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
   const reincidence30d = useMemo(
     () => computeEquipmentReincidence(history, todayKey, 30),
     [history, todayKey],
@@ -478,44 +504,130 @@ export function AppccControlTab({
           </span>
         </div>
         {isMainAdmin && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-3 py-2.5">
-            <div>
-              <span className="block text-[11px] font-semibold text-muted-foreground">
-                Código para invitar a {sousChefName}
-              </span>
-              <span className="font-mono text-lg font-extrabold tracking-widest text-foreground">
-                {inviteCode}
-              </span>
+          <div className="space-y-2 rounded-xl border border-border bg-muted/40 px-3 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="block text-[11px] font-semibold text-muted-foreground">
+                  Código para invitar a {sousChefName}
+                </span>
+                <span className="font-mono text-lg font-extrabold tracking-widest text-foreground">
+                  {inviteCode}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onCopyInvite}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-extrabold text-primary-foreground"
+                >
+                  <Copy className="size-3.5" />
+                  Copiar invitación
+                </button>
+                {onRotateInviteCode && (
+                  confirmRotateInvite ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={rotatingInvite}
+                        onClick={async () => {
+                          setRotatingInvite(true);
+                          try {
+                            const nextCode = await onRotateInviteCode();
+                            setConfirmRotateInvite(false);
+                            toast.success(`Código rotado a ${nextCode}. El anterior ya no sirve.`);
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : "No se pudo rotar el código.");
+                          } finally {
+                            setRotatingInvite(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-destructive px-2.5 py-2 text-xs font-extrabold text-destructive-foreground disabled:opacity-60"
+                      >
+                        {rotatingInvite ? "Rotando..." : "Confirmar"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={rotatingInvite}
+                        onClick={() => setConfirmRotateInvite(false)}
+                        className="rounded-lg bg-secondary px-2 py-2 text-xs font-bold text-secondary-foreground"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRotateInvite(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-2 text-xs font-bold text-foreground hover:bg-accent"
+                    >
+                      <RefreshCw className="size-3.5" />
+                      Rotar código
+                    </button>
+                  )
+                )}
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={onCopyInvite}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-extrabold text-primary-foreground"
-            >
-              <Copy className="size-3.5" />
-              Copiar invitación
-            </button>
+            <p className="text-[11px] text-muted-foreground">
+              Si alguien deja el equipo o compartiste el enlace por error, rota el código para invalidar el anterior.
+            </p>
           </div>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
-          <span className="truncate">Sesión activa: {userIdentity}</span>
-          <div className="flex flex-wrap items-center gap-3">
-            <Link
-              to="/reset-password"
-              className="inline-flex items-center gap-1 font-bold text-foreground hover:underline"
-            >
-              <KeyRound className="size-3.5" />
-              Cambiar clave
-            </Link>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex items-center gap-1 font-bold text-foreground hover:underline"
-            >
-              <LogOut className="size-3.5" />
-              Cerrar sesión
-            </button>
+        <div className="space-y-2 pt-1 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="truncate">Sesión activa: {userIdentity}</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <Link
+                to="/reset-password"
+                className="inline-flex items-center gap-1 font-bold text-foreground hover:underline"
+              >
+                <KeyRound className="size-3.5" />
+                Cambiar clave
+              </Link>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex items-center gap-1 font-bold text-foreground hover:underline"
+              >
+                <LogOut className="size-3.5" />
+                Cerrar sesión
+              </button>
+            </div>
           </div>
+          {sessions !== null && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1.5">
+                <Smartphone className="size-3.5 shrink-0 text-primary" />
+                {sessions.length === 1
+                  ? "1 sesión activa en este usuario"
+                  : `${sessions.length} sesiones activas en este usuario`}
+              </span>
+              {sessions.length > 1 && (
+                <button
+                  type="button"
+                  disabled={revokingOthers}
+                  onClick={async () => {
+                    setRevokingOthers(true);
+                    try {
+                      const revoked = await revokeOtherSessions();
+                      setSessions((prev) => (prev ? prev.filter((s) => s.isCurrent) : prev));
+                      toast.success(
+                        revoked === 1
+                          ? "Se cerró 1 sesión en otro dispositivo."
+                          : `Se cerraron ${revoked} sesiones en otros dispositivos.`,
+                      );
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "No se pudieron cerrar las otras sesiones.");
+                    } finally {
+                      setRevokingOthers(false);
+                    }
+                  }}
+                  className="font-bold text-destructive hover:underline disabled:opacity-60"
+                >
+                  {revokingOthers ? "Cerrando..." : `Cerrar otras (${sessions.length - 1})`}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </section>
 

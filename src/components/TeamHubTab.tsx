@@ -16,6 +16,7 @@ interface TeamHubTabProps {
   todaySchedule: ResolvedDaySchedule;
   ordersSummary: { completed: number; total: number };
   checks: Record<string, boolean>;
+  isMainAdmin?: boolean | undefined;
   onScheduleChange: (next: KitchenSchedule) => void;
   onCheckToggle: (key: string, checked: boolean) => void;
   onGoToMorningOrders: () => void;
@@ -30,6 +31,7 @@ export function TeamHubTab({
   todaySchedule,
   ordersSummary,
   checks,
+  isMainAdmin = true,
   onScheduleChange,
   onCheckToggle,
   onGoToMorningOrders,
@@ -106,7 +108,12 @@ export function TeamHubTab({
         </div>
       </section>
 
-      <AppccTeamSchedule schedule={schedule} todayKey={todayKey} onChange={onScheduleChange} />
+      <AppccTeamSchedule
+        schedule={schedule}
+        todayKey={todayKey}
+        isMainAdmin={isMainAdmin}
+        onChange={onScheduleChange}
+      />
 
       <section className="space-y-2.5">
         <div className="flex items-center gap-2 px-1">

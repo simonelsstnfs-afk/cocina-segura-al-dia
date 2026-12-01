@@ -178,6 +178,7 @@ function SharedAppccHome() {
     cancelPendingSave,
     handleCreateKitchen,
     handleJoinKitchen,
+    rotateInviteCode,
     recordMemberExit,
   } = useSharedKitchen(user.id, userIdentity);
 
@@ -793,6 +794,7 @@ function SharedAppccHome() {
               nowMinutes={nowMinutes}
               fechaTexto={fechaTexto}
               userIdentity={userIdentity}
+              isMainAdmin={isMainAdmin}
               schedule={schedule}
               progress={progress}
               outOfRange={outOfRange}
@@ -864,7 +866,11 @@ function SharedAppccHome() {
               todaySchedule={todaySchedule}
               ordersSummary={ordersSummary}
               checks={draft.checks}
-              onScheduleChange={setSchedule}
+              isMainAdmin={isMainAdmin}
+              onScheduleChange={(next) => {
+                if (!isMainAdmin) return;
+                setSchedule(next);
+              }}
               onCheckToggle={handleCheckToggle}
               onGoToMorningOrders={() => handleGoToZone("proveedores")}
             />
@@ -911,6 +917,7 @@ function SharedAppccHome() {
               onExportAuditRange={handleExportAuditRange}
               onSave={() => void handleSave()}
               onCopyInvite={() => void handleCopyInvite()}
+              onRotateInviteCode={isMainAdmin ? rotateInviteCode : undefined}
               onSignOut={() => void handleSignOut()}
             />
           )}

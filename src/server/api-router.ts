@@ -6,20 +6,29 @@ import {
   type DailyArchiveRecord,
 } from "@/lib/daily-archive";
 import { isValidDateKey } from "@/lib/date-keys";
-import { normalizeDraftForDay, normalizeHistoryList } from "@/lib/kitchen-sync";
+import {
+  formatUserIdentity,
+  normalizeDraftForDay,
+  normalizeHistoryList,
+  reconcileNonAdminDraftUpdate,
+  sanitizeDraftForNonAdminRead,
+} from "@/lib/kitchen-sync";
 import { normalizeSchedule } from "@/lib/kitchen-schedule";
 import { extractRecordDateKey } from "@/lib/audit-history";
 import {
   MAX_PASSWORD_LENGTH,
   MIN_PASSWORD_LENGTH,
+  TEMP_PASSWORD_TTL_HOURS,
   buildClearSessionCookie,
   buildSessionCookie,
   clearRateLimitScope,
   createUserSession,
   deleteUserSession,
+  generateRecoveryCodes,
   generateTemporaryPassword,
   getClientIp,
   hashPassword,
+  hashRecoveryCode,
   isRateLimited,
   logSecurityEvent,
   recordRateLimitFailure,
@@ -124,17 +133,31 @@ async function getMemberKitchen(
   return rows[0] ?? null;
 }
 
-function toKitchenDto(row: {
-  id: string;
-  name: string;
-  invite_code: string;
-  created_by: string;
-}) {
+function isKitchenAdmin(
+  row: { created_by: string; member_role?: string | null | undefined },
+  userId: string,
+): boolean {
+  if (row.member_role === "admin") return true;
+  if (row.member_role === "segundo") return row.created_by === userId;
+  return row.created_by === userId;
+}
+
+function toKitchenDto(
+  row: {
+    id: string;
+    name: string;
+    invite_code: string;
+    created_by: string;
+    member_role?: "admin" | "segundo" | undefined;
+  },
+  options: { isAdmin: boolean },
+) {
   return {
     id: row.id,
     name: row.name,
-    inviteCode: row.invite_code,
+    inviteCode: options.isAdmin ? row.invite_code : "",
     createdBy: row.created_by,
+    memberRole: options.isAdmin ? ("admin" as const) : ("segundo" as const),
   };
 }
 
@@ -277,10 +300,16 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     const sql = getSql();
     const ip = getClientIp(request);
 
+    const userAgent = request.headers.get("user-agent") ?? "";
+
     if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
-      const csrfCheck = validateMutationRequest(request, {
-        allowEmptyBody: pathname === "/api/auth/logout" || pathname === "/api/push/unsubscribe",
-      });
+      const allowEmptyBody =
+        pathname === "/api/auth/logout" ||
+        pathname === "/api/push/unsubscribe" ||
+        pathname === "/api/auth/sessions/revoke-others" ||
+        /^\/api\/kitchen\/[^/]+\/invite-code\/rotate$/.test(pathname) ||
+        (method === "DELETE" && /^\/api\/kitchen\/[^/]+\/members\/[^/]+$/.test(pathname));
+      const csrfCheck = validateMutationRequest(request, { allowEmptyBody });
       if (!csrfCheck.ok) {
         logSecurityEvent(
           "csrf_rejected",
@@ -406,7 +435,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       if (!user) return errorResponse("No se pudo crear la cuenta.", 500);
 
       await clearRateLimitScope(sql, "register", `ip:${ip}`);
-      const token = await createUserSession(sql, user.id);
+      const token = await createUserSession(sql, user.id, { userAgent, ipAddress: ip });
       logSecurityEvent("register_success", {
         userId: user.id,
         email: user.email,
@@ -455,9 +484,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           full_name: string;
           password_hash: string;
           must_change_password: boolean;
+          disabled: boolean;
+          temp_password_expires_at: Date | string | null;
         }>
       >`
-        SELECT id, email, full_name, password_hash, must_change_password
+        SELECT id, email, full_name, password_hash, must_change_password, disabled, temp_password_expires_at
         FROM public.app_users
         WHERE email = ${email}
         LIMIT 1
@@ -470,8 +501,24 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         return errorResponse("Correo o contraseña incorrectos.", 401);
       }
 
+      if (user.disabled) {
+        logSecurityEvent("login_disabled_account", { userId: user.id, email: user.email, ip }, "warn");
+        return errorResponse("Esta cuenta ha sido desactivada por el Jefe de Cocina.", 403);
+      }
+
+      if (user.must_change_password && user.temp_password_expires_at) {
+        const expMs = new Date(user.temp_password_expires_at).getTime();
+        if (!Number.isNaN(expMs) && expMs < Date.now()) {
+          logSecurityEvent("login_temp_password_expired", { userId: user.id, email: user.email, ip }, "warn");
+          return errorResponse(
+            "Tu contraseña temporal ha caducado. Pide al Jefe de Cocina que te genere una nueva.",
+            401,
+          );
+        }
+      }
+
       await clearRateLimitScope(sql, "login", emailScope);
-      const token = await createUserSession(sql, user.id);
+      const token = await createUserSession(sql, user.id, { userAgent, ipAddress: ip });
       logSecurityEvent("login_success", { userId: user.id, email: user.email, ip });
       return jsonResponse(
         {
@@ -480,6 +527,107 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             email: user.email,
             fullName: user.full_name,
             mustChangePassword: Boolean(user.must_change_password),
+          },
+        },
+        200,
+        { "set-cookie": buildSessionCookie(request, token) },
+      );
+    }
+
+    if (pathname === "/api/auth/recover-with-code" && method === "POST") {
+      const body = await readJsonBody<{
+        email?: unknown;
+        recoveryCode?: unknown;
+        newPassword?: unknown;
+      }>(request);
+      const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      const recoveryCode = typeof body?.recoveryCode === "string" ? body.recoveryCode : "";
+      const newPassword = typeof body?.newPassword === "string" ? body.newPassword : "";
+
+      if (!EMAIL_RE.test(email) || !recoveryCode.trim()) {
+        return errorResponse("Introduce correo electrónico y código de recuperación.", 400);
+      }
+      const passwordError = validateNewPassword(newPassword);
+      if (passwordError) return errorResponse(passwordError, 400);
+
+      const ipScope = `ip:${ip}`;
+      const emailScope = `email:${email}`;
+      if (await isRateLimited(sql, "recover_code", [ipScope, emailScope], 5, 15)) {
+        logSecurityEvent("admin_recovery_rate_limited", { ip, email }, "warn");
+        return errorResponse(
+          "Demasiados intentos de recuperación. Espera 15 minutos antes de volver a intentarlo.",
+          429,
+        );
+      }
+
+      const codeHash = hashRecoveryCode(recoveryCode);
+      const userRows = await sql<
+        Array<{
+          id: string;
+          email: string;
+          full_name: string;
+          disabled: boolean;
+        }>
+      >`
+        SELECT DISTINCT u.id, u.email, u.full_name, u.disabled
+        FROM public.app_users u
+        JOIN public.kitchen_members km ON km.user_id = u.id
+        WHERE u.email = ${email}
+          AND u.disabled = false
+          AND km.role = 'admin'
+        LIMIT 1
+      `;
+      const targetUser = userRows[0];
+      const matchedCodes = targetUser
+        ? await sql<Array<{ id: string }>>`
+            SELECT id
+            FROM public.admin_recovery_codes
+            WHERE user_id = ${targetUser.id}
+              AND code_hash = ${codeHash}
+              AND used_at IS NULL
+            LIMIT 1
+          `
+        : [];
+      const matchedCode = matchedCodes[0];
+
+      if (!targetUser || !matchedCode) {
+        await recordRateLimitFailure(sql, "recover_code", [ipScope, emailScope]);
+        logSecurityEvent("admin_recovery_failed", { ip, email }, "warn");
+        return errorResponse("Correo o código de recuperación no válido.", 401);
+      }
+
+      const nextHash = await hashPassword(newPassword);
+      await sql.begin(async (tx) => {
+        const q = tx as unknown as DbSql;
+        await q`
+          UPDATE public.admin_recovery_codes
+          SET used_at = now()
+          WHERE id = ${matchedCode.id}
+        `;
+        await q`
+          UPDATE public.app_users
+          SET password_hash = ${nextHash},
+              must_change_password = false,
+              temp_password_expires_at = NULL
+          WHERE id = ${targetUser.id}
+        `;
+      });
+      await revokeAllUserSessions(sql, targetUser.id);
+      const token = await createUserSession(sql, targetUser.id, { userAgent, ipAddress: ip });
+      await clearRateLimitScope(sql, "recover_code", emailScope);
+      logSecurityEvent("admin_account_recovered", {
+        userId: targetUser.id,
+        email: targetUser.email,
+        ip,
+      });
+
+      return jsonResponse(
+        {
+          user: {
+            id: targetUser.id,
+            email: targetUser.email,
+            fullName: targetUser.full_name,
+            mustChangePassword: false,
           },
         },
         200,
@@ -564,11 +712,15 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       await sql`
         UPDATE public.app_users
         SET password_hash = ${nextHash},
-            must_change_password = false
+            must_change_password = false,
+            temp_password_expires_at = NULL
         WHERE id = ${currentUser.id}
       `;
       await revokeAllUserSessions(sql, currentUser.id);
-      const freshToken = await createUserSession(sql, currentUser.id);
+      const freshToken = await createUserSession(sql, currentUser.id, {
+        userAgent,
+        ipAddress: ip,
+      });
       await clearRateLimitScope(sql, "change_password", changeScope);
       logSecurityEvent("password_changed", { userId: currentUser.id, ip });
 
@@ -584,12 +736,137 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       );
     }
 
+    if (pathname === "/api/auth/sessions" && method === "GET") {
+      const rows = await sql<
+        Array<{
+          token_hash: string;
+          created_at: Date | string;
+          expires_at: Date | string;
+          last_seen_at: Date | string;
+          user_agent: string | null;
+          ip_address: string | null;
+        }>
+      >`
+        SELECT token_hash, created_at, expires_at, last_seen_at, user_agent, ip_address
+        FROM public.app_sessions
+        WHERE user_id = ${currentUser.id}
+          AND expires_at > now()
+        ORDER BY created_at DESC
+      `;
+      return jsonResponse({
+        sessions: rows.map((r) => ({
+          id: r.token_hash.slice(0, 12),
+          createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+          expiresAt: r.expires_at instanceof Date ? r.expires_at.toISOString() : String(r.expires_at),
+          lastSeenAt:
+            r.last_seen_at instanceof Date ? r.last_seen_at.toISOString() : String(r.last_seen_at),
+          userAgent: r.user_agent ?? "",
+          ipAddress: r.ip_address ?? "",
+          isCurrent: r.token_hash === auth.tokenHash,
+        })),
+      });
+    }
+
+    if (pathname === "/api/auth/sessions/revoke-others" && method === "POST") {
+      const deleted = await sql<Array<{ token_hash: string }>>`
+        DELETE FROM public.app_sessions
+        WHERE user_id = ${currentUser.id}
+          AND token_hash <> ${auth.tokenHash}
+        RETURNING token_hash
+      `;
+      logSecurityEvent("sessions_revoked_others", {
+        userId: currentUser.id,
+        revoked: deleted.length,
+        ip,
+      });
+      return jsonResponse({ ok: true, revoked: deleted.length });
+    }
+
+    if (pathname === "/api/auth/recovery-codes" && method === "GET") {
+      const adminRows = await sql<Array<{ kitchen_id: string }>>`
+        SELECT kitchen_id
+        FROM public.kitchen_members
+        WHERE user_id = ${currentUser.id}
+          AND role = 'admin'
+        LIMIT 1
+      `;
+      if (adminRows.length === 0) {
+        return errorResponse("Solo los administradores disponen de códigos de recuperación.", 403);
+      }
+      const countRows = await sql<Array<{ cnt: number }>>`
+        SELECT count(*)::int AS cnt
+        FROM public.admin_recovery_codes
+        WHERE user_id = ${currentUser.id}
+          AND used_at IS NULL
+      `;
+      return jsonResponse({ remainingCount: Number(countRows[0]?.cnt ?? 0) });
+    }
+
+    if (pathname === "/api/auth/recovery-codes/regenerate" && method === "POST") {
+      const adminRows = await sql<Array<{ kitchen_id: string }>>`
+        SELECT kitchen_id
+        FROM public.kitchen_members
+        WHERE user_id = ${currentUser.id}
+          AND role = 'admin'
+        LIMIT 1
+      `;
+      if (adminRows.length === 0) {
+        return errorResponse("Solo los administradores disponen de códigos de recuperación.", 403);
+      }
+
+      const changeScope = `user:${currentUser.id}`;
+      if (await isRateLimited(sql, "change_password", [changeScope], 10, 15)) {
+        return errorResponse("Demasiados intentos. Espera 15 minutos antes de volver a intentarlo.", 429);
+      }
+
+      const body = await readJsonBody<{ currentPassword?: unknown }>(request);
+      const currentPassword =
+        typeof body?.currentPassword === "string" ? body.currentPassword : "";
+      if (!currentPassword) {
+        return errorResponse("Introduce tu contraseña actual para generar códigos nuevos.", 400);
+      }
+      const userRows = await sql<Array<{ password_hash: string }>>`
+        SELECT password_hash FROM public.app_users WHERE id = ${currentUser.id} LIMIT 1
+      `;
+      const currentHash = userRows[0]?.password_hash ?? null;
+      if (!currentHash || !(await verifyPassword(currentPassword, currentHash))) {
+        await recordRateLimitFailure(sql, "change_password", [changeScope]);
+        logSecurityEvent("recovery_codes_auth_failed", { userId: currentUser.id, ip }, "warn");
+        return errorResponse("La contraseña actual no es correcta.", 401);
+      }
+      await clearRateLimitScope(sql, "change_password", changeScope);
+
+      const codes = generateRecoveryCodes(6);
+      await sql.begin(async (tx) => {
+        const q = tx as unknown as DbSql;
+        await q`
+          DELETE FROM public.admin_recovery_codes
+          WHERE user_id = ${currentUser.id}
+        `;
+        for (const code of codes) {
+          await q`
+            INSERT INTO public.admin_recovery_codes (user_id, code_hash)
+            VALUES (${currentUser.id}, ${hashRecoveryCode(code)})
+          `;
+        }
+      });
+
+      logSecurityEvent("recovery_codes_regenerated", { userId: currentUser.id, count: codes.length, ip });
+      return jsonResponse({ codes, remainingCount: codes.length });
+    }
+
     // --- KITCHEN ROUTES ---
     if (pathname === "/api/kitchen" && method === "GET") {
       const rows = await sql<
-        Array<{ id: string; name: string; invite_code: string; created_by: string }>
+        Array<{
+          id: string;
+          name: string;
+          invite_code: string;
+          created_by: string;
+          member_role: "admin" | "segundo";
+        }>
       >`
-        SELECT k.id, k.name, k.invite_code, k.created_by
+        SELECT k.id, k.name, k.invite_code, k.created_by, km.role AS member_role
         FROM public.kitchens k
         JOIN public.kitchen_members km ON km.kitchen_id = k.id
         WHERE km.user_id = ${currentUser.id}
@@ -597,7 +874,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         LIMIT 1
       `;
       const kitchen = rows[0];
-      return jsonResponse({ kitchen: kitchen ? toKitchenDto(kitchen) : null });
+      return jsonResponse({
+        kitchen: kitchen
+          ? toKitchenDto(kitchen, { isAdmin: isKitchenAdmin(kitchen, currentUser.id) })
+          : null,
+      });
     }
 
     if (pathname === "/api/kitchen" && method === "POST") {
@@ -669,7 +950,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         return row;
       });
 
-      return jsonResponse({ kitchen: toKitchenDto(created) }, 201);
+      return jsonResponse({ kitchen: toKitchenDto(created, { isAdmin: true }) }, 201);
     }
 
     if (pathname === "/api/kitchen/join" && method === "POST") {
@@ -726,7 +1007,25 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         VALUES (${currentUser.id}, true)
       `;
 
-      return jsonResponse({ kitchen: toKitchenDto(kitchen) });
+      const membershipRows = await sql<Array<{ role: "admin" | "segundo" }>>`
+        SELECT role
+        FROM public.kitchen_members
+        WHERE kitchen_id = ${kitchen.id}
+          AND user_id = ${currentUser.id}
+        LIMIT 1
+      `;
+      const memberRole = membershipRows[0]?.role ?? "segundo";
+      const isJoinedAdmin = isKitchenAdmin(
+        { created_by: kitchen.created_by, member_role: memberRole },
+        currentUser.id,
+      );
+
+      return jsonResponse({
+        kitchen: toKitchenDto(
+          { ...kitchen, member_role: memberRole },
+          { isAdmin: isJoinedAdmin },
+        ),
+      });
     }
 
     // --- UPLOADS ---
@@ -802,7 +1101,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         return errorResponse("Endpoint de notificación Web Push no permitido.", 400);
       }
 
-      const chefRole = memberKitchen.created_by === currentUser.id ? "jefe" : "segundo";
+      const chefRole = isKitchenAdmin(memberKitchen, currentUser.id) ? "jefe" : "segundo";
       const userAgent = request.headers.get("user-agent") ?? "";
       const enabled =
         typeof body?.preferences?.enabled === "boolean" ? body.preferences.enabled : true;
@@ -904,10 +1203,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
       const memberKitchen = await getMemberKitchen(sql, currentUser.id, kitchenId);
       if (!memberKitchen) return errorResponse("No tienes acceso a esta cocina.", 403);
-      const isAdmin = memberKitchen.created_by === currentUser.id;
+      const isAdmin = isKitchenAdmin(memberKitchen, currentUser.id);
 
       if (!subPath && method === "GET") {
-        return jsonResponse({ kitchen: toKitchenDto(memberKitchen) });
+        return jsonResponse({ kitchen: toKitchenDto(memberKitchen, { isAdmin }) });
       }
 
       if (subPath === "state" && method === "GET") {
@@ -947,9 +1246,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           row.updated_at instanceof Date
             ? row.updated_at.toISOString()
             : new Date(row.updated_at).toISOString();
+        const normalizedDraft = normalizeDraftForDay(rawDraft, activeDay);
         return jsonResponse({
           state: {
-            draft: normalizeDraftForDay(rawDraft, activeDay),
+            draft: isAdmin ? normalizedDraft : sanitizeDraftForNonAdminRead(normalizedDraft),
             history: normalizeHistoryList(unwrapJsonValue(row.history)),
             schedule: normalizeSchedule(unwrapJsonValue(row.schedule)),
             updatedBy: row.updated_by,
@@ -1066,14 +1366,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             body.draft !== undefined ? normalizeDraftForDay(body.draft, activeDay) : existingDraft;
 
           if (!isAdmin) {
-            // Preserve admin-only configuration and supplier workspace changes
-            nextDraft = {
-              ...nextDraft,
-              ...(existingDraft.kitchenConfig ? { kitchenConfig: existingDraft.kitchenConfig } : {}),
-              ...(existingDraft.suppliersState
-                ? { suppliersState: existingDraft.suppliersState }
-                : {}),
-            };
+            nextDraft = reconcileNonAdminDraftUpdate(existingDraft, nextDraft);
           }
 
           let nextHistory = existingHistory;
@@ -1093,7 +1386,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           }
 
           const nextSchedule =
-            body.schedule !== undefined ? normalizeSchedule(body.schedule) : existingSchedule;
+            isAdmin && body.schedule !== undefined
+              ? normalizeSchedule(body.schedule)
+              : existingSchedule;
 
           const updatedRows = await q<Array<{ updated_at: Date | string }>>`
             UPDATE public.kitchen_state
@@ -1132,6 +1427,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           updatedAt: outcome.updatedAt,
           updatedBy: currentUser.id,
           draft: outcome.draft,
+          nonAdminDraft: sanitizeDraftForNonAdminRead(outcome.draft),
           history: outcome.history,
           schedule: outcome.schedule,
         });
@@ -1211,11 +1507,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       }
 
       if (subPath === "access-logs" && method === "POST") {
-        const body = await readJsonBody<{ userLabel?: unknown; eventType?: unknown }>(request);
-        const userLabel =
-          typeof body?.userLabel === "string" && body.userLabel.trim()
-            ? body.userLabel.trim()
-            : currentUser.fullName || currentUser.email;
+        const body = await readJsonBody<{ eventType?: unknown }>(request);
+        const userLabel = formatUserIdentity({
+          fullName: currentUser.fullName,
+          email: currentUser.email,
+        });
         const eventType = body?.eventType === "salida" ? "salida" : "entrada";
 
         const inserted = await sql<
@@ -1245,6 +1541,26 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         return jsonResponse({ ok: true }, 201);
       }
 
+      if (subPath === "invite-code/rotate" && method === "POST") {
+        if (!isAdmin) {
+          return errorResponse("Solo el administrador puede rotar el código de invitación.", 403);
+        }
+        const rotated = await sql<Array<{ invite_code: string }>>`
+          UPDATE public.kitchens
+          SET invite_code = public.generate_kitchen_invite_code()
+          WHERE id = ${kitchenId}
+          RETURNING invite_code
+        `;
+        const nextCode = rotated[0]?.invite_code;
+        if (!nextCode) return errorResponse("No se pudo regenerar el código.", 500);
+        logSecurityEvent("admin_rotate_invite_code", {
+          adminUserId: currentUser.id,
+          kitchenId,
+          ip,
+        });
+        return jsonResponse({ inviteCode: nextCode });
+      }
+
       // --- ADMIN MEMBER & PASSWORD MANAGEMENT ---
       if (subPath === "members" && method === "GET") {
         if (!isAdmin) return errorResponse("Solo el administrador puede gestionar usuarios.", 403);
@@ -1255,10 +1571,20 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             full_name: string;
             role: "admin" | "segundo";
             must_change_password: boolean;
+            disabled: boolean;
+            temp_password_expires_at: Date | string | null;
             created_at: Date | string;
           }>
         >`
-          SELECT u.id, u.email, u.full_name, km.role, u.must_change_password, km.created_at
+          SELECT
+            u.id,
+            u.email,
+            u.full_name,
+            km.role,
+            u.must_change_password,
+            u.disabled,
+            u.temp_password_expires_at,
+            km.created_at
           FROM public.kitchen_members km
           JOIN public.app_users u ON u.id = km.user_id
           WHERE km.kitchen_id = ${kitchenId}
@@ -1271,6 +1597,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             fullName: r.full_name,
             role: r.role,
             mustChangePassword: Boolean(r.must_change_password),
+            disabled: Boolean(r.disabled),
+            tempPasswordExpiresAt: r.temp_password_expires_at
+              ? new Date(r.temp_password_expires_at).toISOString()
+              : null,
+            isOwner: r.id === memberKitchen.created_by,
             createdAt:
               r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
           })),
@@ -1308,6 +1639,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
         const temporaryPassword = customPassword || generateTemporaryPassword();
         const passwordHash = await hashPassword(temporaryPassword);
+        const tempExpiresAt = new Date(
+          Date.now() + TEMP_PASSWORD_TTL_HOURS * 3600_000,
+        ).toISOString();
 
         const createdMember = await sql.begin(async (tx) => {
           const q = tx as unknown as DbSql;
@@ -1317,12 +1651,16 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               email: string;
               full_name: string;
               must_change_password: boolean;
+              disabled: boolean;
+              temp_password_expires_at: Date | string | null;
               created_at: Date | string;
             }>
           >`
-            INSERT INTO public.app_users (email, full_name, password_hash, must_change_password)
-            VALUES (${email}, ${fullName}, ${passwordHash}, true)
-            RETURNING id, email, full_name, must_change_password, created_at
+            INSERT INTO public.app_users (
+              email, full_name, password_hash, must_change_password, temp_password_expires_at
+            )
+            VALUES (${email}, ${fullName}, ${passwordHash}, true, ${tempExpiresAt}::timestamptz)
+            RETURNING id, email, full_name, must_change_password, disabled, temp_password_expires_at, created_at
           `;
           const created = userRows[0];
           if (!created) throw new Error("No se pudo crear el usuario.");
@@ -1350,6 +1688,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               fullName: createdMember.full_name,
               role: "segundo",
               mustChangePassword: Boolean(createdMember.must_change_password),
+              disabled: Boolean(createdMember.disabled),
+              tempPasswordExpiresAt: createdMember.temp_password_expires_at
+                ? new Date(createdMember.temp_password_expires_at).toISOString()
+                : null,
+              isOwner: false,
               createdAt:
                 createdMember.created_at instanceof Date
                   ? createdMember.created_at.toISOString()
@@ -1358,6 +1701,188 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           },
           201,
         );
+      }
+
+      const memberPatchDeleteMatch = /^members\/([^/]+)$/.exec(subPath);
+      if (memberPatchDeleteMatch && method === "PATCH") {
+        if (!isAdmin) return errorResponse("Solo el administrador puede editar usuarios.", 403);
+        const targetUserId = memberPatchDeleteMatch[1] ?? "";
+        if (!UUID_RE.test(targetUserId)) {
+          return errorResponse("Identificador de usuario no válido.", 400);
+        }
+        const body = await readJsonBody<{
+          fullName?: unknown;
+          role?: unknown;
+          disabled?: unknown;
+        }>(request);
+        if (!body) return errorResponse("Cuerpo JSON inválido.", 400);
+
+        const memberRows = await sql<
+          Array<{
+            id: string;
+            email: string;
+            full_name: string;
+            role: "admin" | "segundo";
+            must_change_password: boolean;
+            disabled: boolean;
+            temp_password_expires_at: Date | string | null;
+            created_at: Date | string;
+          }>
+        >`
+          SELECT
+            u.id,
+            u.email,
+            u.full_name,
+            km.role,
+            u.must_change_password,
+            u.disabled,
+            u.temp_password_expires_at,
+            km.created_at
+          FROM public.kitchen_members km
+          JOIN public.app_users u ON u.id = km.user_id
+          WHERE km.kitchen_id = ${kitchenId} AND km.user_id = ${targetUserId}
+          LIMIT 1
+        `;
+        const target = memberRows[0];
+        if (!target) {
+          return errorResponse("Ese usuario no pertenece a esta cocina.", 404);
+        }
+
+        const isSelf = target.id === currentUser.id;
+        const isOwner = target.id === memberKitchen.created_by;
+        const nextFullName =
+          typeof body.fullName === "string" ? body.fullName.trim() : target.full_name;
+        if (!nextFullName) {
+          return errorResponse("El nombre no puede quedar vacío.", 400);
+        }
+        const nextRole =
+          body.role === "admin" || body.role === "segundo" ? body.role : target.role;
+        const nextDisabled =
+          typeof body.disabled === "boolean" ? body.disabled : Boolean(target.disabled);
+
+        if ((isSelf || isOwner) && (nextRole !== "admin" || nextDisabled)) {
+          return errorResponse(
+            "No puedes desactivar ni retirar permisos de administración al propietario o a tu propia cuenta.",
+            400,
+          );
+        }
+
+        await sql.begin(async (tx) => {
+          const q = tx as unknown as DbSql;
+          await q`
+            UPDATE public.app_users
+            SET full_name = ${nextFullName},
+                disabled = ${nextDisabled}
+            WHERE id = ${target.id}
+          `;
+          await q`
+            UPDATE public.kitchen_members
+            SET role = ${nextRole}
+            WHERE kitchen_id = ${kitchenId}
+              AND user_id = ${target.id}
+          `;
+          if (nextDisabled) {
+            await q`
+              DELETE FROM public.push_subscriptions
+              WHERE kitchen_id = ${kitchenId}
+                AND user_id = ${target.id}
+            `;
+          }
+        });
+
+        if (nextDisabled) {
+          await revokeAllUserSessions(sql, target.id);
+        }
+
+        logSecurityEvent("admin_update_member", {
+          adminUserId: currentUser.id,
+          targetUserId: target.id,
+          kitchenId,
+          nextRole,
+          nextDisabled,
+          ip,
+        });
+
+        return jsonResponse({
+          member: {
+            id: target.id,
+            email: target.email,
+            fullName: nextFullName,
+            role: nextRole,
+            mustChangePassword: Boolean(target.must_change_password),
+            disabled: nextDisabled,
+            tempPasswordExpiresAt: target.temp_password_expires_at
+              ? new Date(target.temp_password_expires_at).toISOString()
+              : null,
+            isOwner,
+            createdAt:
+              target.created_at instanceof Date
+                ? target.created_at.toISOString()
+                : String(target.created_at),
+          },
+        });
+      }
+
+      if (memberPatchDeleteMatch && method === "DELETE") {
+        if (!isAdmin) return errorResponse("Solo el administrador puede expulsar usuarios.", 403);
+        const targetUserId = memberPatchDeleteMatch[1] ?? "";
+        if (!UUID_RE.test(targetUserId)) {
+          return errorResponse("Identificador de usuario no válido.", 400);
+        }
+        if (targetUserId === currentUser.id || targetUserId === memberKitchen.created_by) {
+          return errorResponse(
+            "No puedes expulsar al propietario de la cocina ni a tu propia cuenta.",
+            400,
+          );
+        }
+
+        const existingRows = await sql<Array<{ user_id: string }>>`
+          SELECT user_id
+          FROM public.kitchen_members
+          WHERE kitchen_id = ${kitchenId}
+            AND user_id = ${targetUserId}
+          LIMIT 1
+        `;
+        if (existingRows.length === 0) {
+          return errorResponse("Ese usuario no pertenece a esta cocina.", 404);
+        }
+
+        await sql.begin(async (tx) => {
+          const q = tx as unknown as DbSql;
+          await q`
+            DELETE FROM public.kitchen_members
+            WHERE kitchen_id = ${kitchenId}
+              AND user_id = ${targetUserId}
+          `;
+          await q`
+            DELETE FROM public.push_subscriptions
+            WHERE kitchen_id = ${kitchenId}
+              AND user_id = ${targetUserId}
+          `;
+          const remaining = await q<Array<{ kitchen_id: string }>>`
+            SELECT kitchen_id
+            FROM public.kitchen_members
+            WHERE user_id = ${targetUserId}
+            LIMIT 1
+          `;
+          if (remaining.length === 0) {
+            await q`
+              UPDATE public.app_users
+              SET disabled = true
+              WHERE id = ${targetUserId}
+            `;
+          }
+        });
+
+        await revokeAllUserSessions(sql, targetUserId);
+        logSecurityEvent("admin_remove_member", {
+          adminUserId: currentUser.id,
+          targetUserId,
+          kitchenId,
+          ip,
+        });
+
+        return jsonResponse({ ok: true });
       }
 
       const resetMatch = /^members\/([^/]+)\/reset-password$/.exec(subPath);
@@ -1377,9 +1902,16 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         }
 
         const memberRows = await sql<
-          Array<{ id: string; email: string; full_name: string; role: "admin" | "segundo" }>
+          Array<{
+            id: string;
+            email: string;
+            full_name: string;
+            role: "admin" | "segundo";
+            disabled: boolean;
+            created_at: Date | string;
+          }>
         >`
-          SELECT u.id, u.email, u.full_name, km.role
+          SELECT u.id, u.email, u.full_name, km.role, u.disabled, km.created_at
           FROM public.kitchen_members km
           JOIN public.app_users u ON u.id = km.user_id
           WHERE km.kitchen_id = ${kitchenId} AND km.user_id = ${targetUserId}
@@ -1392,11 +1924,15 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
         const temporaryPassword = customPassword || generateTemporaryPassword();
         const passwordHash = await hashPassword(temporaryPassword);
+        const tempExpiresAt = new Date(
+          Date.now() + TEMP_PASSWORD_TTL_HOURS * 3600_000,
+        ).toISOString();
 
         await sql`
           UPDATE public.app_users
           SET password_hash = ${passwordHash},
-              must_change_password = true
+              must_change_password = true,
+              temp_password_expires_at = ${tempExpiresAt}::timestamptz
           WHERE id = ${target.id}
         `;
         await revokeAllUserSessions(sql, target.id);
@@ -1415,6 +1951,13 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             fullName: target.full_name,
             role: target.role,
             mustChangePassword: true,
+            disabled: Boolean(target.disabled),
+            tempPasswordExpiresAt: tempExpiresAt,
+            isOwner: target.id === memberKitchen.created_by,
+            createdAt:
+              target.created_at instanceof Date
+                ? target.created_at.toISOString()
+                : String(target.created_at),
           },
         });
       }

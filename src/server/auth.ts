@@ -4,6 +4,7 @@ import type { DbSql } from "./db";
 export const SESSION_COOKIE_NAME = "appcc_session";
 export const MIN_PASSWORD_LENGTH = 10;
 export const MAX_PASSWORD_LENGTH = 128;
+export const TEMP_PASSWORD_TTL_HOURS = 48;
 
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -138,6 +139,28 @@ export function generateTemporaryPassword(): string {
     raw += TEMP_PASSWORD_ALPHABET[byte % TEMP_PASSWORD_ALPHABET.length] ?? "A";
   }
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 10)}`;
+}
+
+export function generateRecoveryCodes(count = 6): string[] {
+  const codes: string[] = [];
+  for (let c = 0; c < count; c += 1) {
+    const bytes = crypto.randomBytes(12);
+    let raw = "";
+    for (let i = 0; i < 12; i += 1) {
+      const byte = bytes[i] ?? 0;
+      raw += TEMP_PASSWORD_ALPHABET[byte % TEMP_PASSWORD_ALPHABET.length] ?? "A";
+    }
+    codes.push(`${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`);
+  }
+  return codes;
+}
+
+export function hashRecoveryCode(rawCode: string): string {
+  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return crypto
+    .createHash("sha256")
+    .update(`recovery:${normalized}:${getSessionSecret()}`)
+    .digest("hex");
 }
 
 export function hashSessionToken(token: string): string {
@@ -446,17 +469,23 @@ export function buildClearSessionCookie(request: Request): string {
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`;
 }
 
-export async function createUserSession(sql: DbSql, userId: string): Promise<string> {
+export async function createUserSession(
+  sql: DbSql,
+  userId: string,
+  meta?: { userAgent?: string; ipAddress?: string },
+): Promise<string> {
   const rawToken = crypto.randomBytes(32).toString("base64url");
   const tokenHash = hashSessionToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+  const userAgent = (meta?.userAgent ?? "").trim().slice(0, 200) || null;
+  const ipAddress = (meta?.ipAddress ?? "").trim().slice(0, 64) || null;
   await sql`
     DELETE FROM public.app_sessions
     WHERE expires_at < now()
   `;
   await sql`
-    INSERT INTO public.app_sessions (token_hash, user_id, expires_at)
-    VALUES (${tokenHash}, ${userId}, ${expiresAt})
+    INSERT INTO public.app_sessions (token_hash, user_id, expires_at, user_agent, ip_address, last_seen_at)
+    VALUES (${tokenHash}, ${userId}, ${expiresAt}, ${userAgent}, ${ipAddress}, now())
   `;
   return rawToken;
 }
@@ -492,6 +521,7 @@ export async function requireAuthUser(sql: DbSql, request: Request): Promise<Aut
     JOIN public.app_users u ON u.id = s.user_id
     WHERE s.token_hash = ${tokenHash}
       AND s.expires_at > now()
+      AND u.disabled = false
     LIMIT 1
   `;
   const row = rows[0];

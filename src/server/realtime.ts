@@ -56,20 +56,34 @@ export function broadcastKitchenState(
     updatedAt: string;
     updatedBy: string | null;
     draft: unknown;
+    nonAdminDraft?: unknown;
     history: unknown;
     schedule: unknown;
   },
 ): void {
   const bucket = listenersByKitchen.get(kitchenId);
   if (!bucket) return;
-  const event: KitchenRealtimeEvent = {
+  const adminEvent: KitchenRealtimeEvent = {
     type: "state_updated",
     kitchenId,
-    ...payload,
+    updatedAt: payload.updatedAt,
+    updatedBy: payload.updatedBy,
+    draft: payload.draft,
+    history: payload.history,
+    schedule: payload.schedule,
+  };
+  const nonAdminEvent: KitchenRealtimeEvent = {
+    type: "state_updated",
+    kitchenId,
+    updatedAt: payload.updatedAt,
+    updatedBy: payload.updatedBy,
+    draft: payload.nonAdminDraft ?? payload.draft,
+    history: payload.history,
+    schedule: payload.schedule,
   };
   for (const listener of bucket) {
     try {
-      listener.send(event);
+      listener.send(listener.isAdmin ? adminEvent : nonAdminEvent);
     } catch {
       // Ignore closed stream listener
     }

@@ -5,10 +5,11 @@ import { getJarsStatus, type JarsRecord } from "@/lib/appcc-data";
 interface Props {
   jars: JarsRecord;
   dateKey: string;
+  isMainAdmin?: boolean | undefined;
   onChange: (jars: JarsRecord) => void;
 }
 
-export function AppccJars({ jars, dateKey, onChange }: Props) {
+export function AppccJars({ jars, dateKey, isMainAdmin = true, onChange }: Props) {
   const status = getJarsStatus(jars, dateKey);
   const alert = status.startsWith("CAMBIAR BOTES") || status.includes("no válida");
   const pending = status.startsWith("Pendiente");
@@ -20,7 +21,7 @@ export function AppccJars({ jars, dateKey, onChange }: Props) {
         BOTES DE ESPECIAS, SAL, AZÚCAR Y OTROS - CAMBIO PERIÓDICO
       </h2>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className={isMainAdmin ? "grid gap-3 sm:grid-cols-2" : "grid gap-3"}>
         <label className="min-w-0 text-sm font-medium">
           Fecha del último cambio de botes
           <input
@@ -32,18 +33,24 @@ export function AppccJars({ jars, dateKey, onChange }: Props) {
             onChange={(e) => onChange({ ...jars, lastChange: e.target.value })}
           />
         </label>
-        <label className="min-w-0 text-sm font-medium">
-          Cambio periódico cada (días)
-          <input
-            aria-label="Días entre cambios de botes"
-            type="text"
-            inputMode="numeric"
-            autoComplete="off"
-            className="appcc-input mt-1 min-w-0"
-            value={jars.intervalDays}
-            onChange={(e) => onChange({ ...jars, intervalDays: e.target.value.replace(/[^0-9]/g, "").slice(0, 3) })}
-          />
-        </label>
+        {isMainAdmin ? (
+          <label className="min-w-0 text-sm font-medium">
+            Cambio periódico cada (días)
+            <input
+              aria-label="Días entre cambios de botes"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              className="appcc-input mt-1 min-w-0"
+              value={jars.intervalDays}
+              onChange={(e) => onChange({ ...jars, intervalDays: e.target.value.replace(/[^0-9]/g, "").slice(0, 3) })}
+            />
+          </label>
+        ) : (
+          <p className="text-xs font-medium text-muted-foreground">
+            Cadencia configurada: cada <span className="font-mono font-bold text-foreground">{jars.intervalDays || "7"}</span> días.
+          </p>
+        )}
       </div>
 
       <p className="mt-2 text-xs text-muted-foreground">

@@ -19,12 +19,13 @@ import {
 interface AppccTeamScheduleProps {
   schedule: KitchenSchedule;
   todayKey: string;
+  isMainAdmin?: boolean | undefined;
   onChange: (next: KitchenSchedule) => void;
 }
 
 const SHIFTS: ShiftId[] = ["manana", "tarde", "cierre"];
 
-export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamScheduleProps) {
+export function AppccTeamSchedule({ schedule, todayKey, isMainAdmin = true, onChange }: AppccTeamScheduleProps) {
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const [customDate, setCustomDate] = useState<string>("");
   const [editingNames, setEditingNames] = useState(false);
@@ -42,14 +43,17 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
             <button
               key={w.day}
               type="button"
+              disabled={!isMainAdmin}
               aria-pressed={isOff}
               title={`${w.label}: ${isOff ? "Libre" : "Trabaja"}`}
-              onClick={() => onChange(toggleWeekdayOff(schedule, role, w.day))}
+              onClick={() => isMainAdmin && onChange(toggleWeekdayOff(schedule, role, w.day))}
               className={`rounded-lg py-1.5 text-xs font-extrabold transition-colors ${
                 isOff
                   ? "bg-warning text-warning-foreground"
-                  : "bg-secondary text-secondary-foreground hover:bg-accent"
-              }`}
+                  : isMainAdmin
+                    ? "bg-secondary text-secondary-foreground hover:bg-accent"
+                    : "bg-secondary text-secondary-foreground"
+              } disabled:cursor-default disabled:opacity-90`}
             >
               {w.short}
             </button>
@@ -66,16 +70,22 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
           <CalendarDays className="size-4 shrink-0" />
           CUADRANTE DE JEFES — TRABAJO Y DÍAS LIBRES
         </h2>
-        <button
-          type="button"
-          onClick={() => setEditingNames((v) => !v)}
-          className="rounded-lg bg-secondary px-2.5 py-1 text-xs font-extrabold text-secondary-foreground hover:bg-accent"
-        >
-          {editingNames ? "Cerrar nombres" : "Editar nombres"}
-        </button>
+        {isMainAdmin ? (
+          <button
+            type="button"
+            onClick={() => setEditingNames((v) => !v)}
+            className="rounded-lg bg-secondary px-2.5 py-1 text-xs font-extrabold text-secondary-foreground hover:bg-accent"
+          >
+            {editingNames ? "Cerrar nombres" : "Editar nombres"}
+          </button>
+        ) : (
+          <span className="rounded-lg bg-muted px-2.5 py-1 text-[11px] font-bold text-muted-foreground">
+            Solo lectura · Gestionado por Jefe de Cocina
+          </span>
+        )}
       </div>
 
-      {editingNames && (
+      {editingNames && isMainAdmin && (
         <div className="grid gap-2 rounded-lg border border-border bg-muted/40 p-2.5 sm:grid-cols-2">
           <label className="space-y-1 text-xs font-semibold text-muted-foreground">
             Jefe de cocina
@@ -100,7 +110,9 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
 
       <div className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3">
         <p className="text-xs text-muted-foreground">
-          Pulsa los días libres habituales de cada uno (en amarillo = libre, resto = trabaja).
+          {isMainAdmin
+            ? "Pulsa los días libres habituales de cada uno (en amarillo = libre, resto = trabaja)."
+            : "Vista de libranzas habituales (solo lectura)."}
         </p>
         {renderWeekdayRow("jefe", `${schedule.headChefName} (Jefe) — días libres`, schedule.jefeDaysOff)}
         {renderWeekdayRow("segundo", `${schedule.sousChefName} (Segundo) — días libres`, schedule.segundoDaysOff)}
@@ -108,7 +120,7 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <span className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-          Próximos 14 días (toca para cambiar o intercambiar)
+          {isMainAdmin ? "Próximos 14 días (toca para cambiar o intercambiar)" : "Próximos 14 días"}
         </span>
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <span>Otra fecha:</span>
@@ -147,15 +159,17 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
                   {day.note && <p className="truncate text-[11px] text-muted-foreground">{day.note}</p>}
                 </div>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => onChange(swapDayBetweenChefs(schedule, dateKey))}
-                    title="Intercambiar el día o turnos entre Norman y Juanmi"
-                    className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2 py-1 text-[11px] font-bold text-secondary-foreground hover:bg-accent"
-                  >
-                    <ArrowLeftRight className="size-3" />
-                    Cambiar
-                  </button>
+                  {isMainAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => onChange(swapDayBetweenChefs(schedule, dateKey))}
+                      title="Intercambiar el día o turnos entre Norman y Juanmi"
+                      className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2 py-1 text-[11px] font-bold text-secondary-foreground hover:bg-accent"
+                    >
+                      <ArrowLeftRight className="size-3" />
+                      Cambiar
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setExpandedDate(isExpanded ? null : dateKey)}
@@ -171,20 +185,24 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={!isMainAdmin}
                   onClick={() =>
+                    isMainAdmin &&
                     onChange(setDayChefStatus(schedule, dateKey, "jefe", day.jefeStatus === "trabajo" ? "libre" : "trabajo"))
                   }
                   className={`rounded-lg px-2.5 py-1.5 text-left text-xs font-bold transition-colors ${
                     day.jefeStatus === "trabajo"
                       ? "bg-status-ok/15 text-status-ok"
                       : "bg-muted text-muted-foreground"
-                  }`}
+                  } disabled:cursor-default`}
                 >
                   {schedule.headChefName}: {day.jefeStatus === "trabajo" ? "Trabaja ✓" : "Libre"}
                 </button>
                 <button
                   type="button"
+                  disabled={!isMainAdmin}
                   onClick={() =>
+                    isMainAdmin &&
                     onChange(
                       setDayChefStatus(schedule, dateKey, "segundo", day.segundoStatus === "trabajo" ? "libre" : "trabajo"),
                     )
@@ -193,7 +211,7 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
                     day.segundoStatus === "trabajo"
                       ? "bg-status-ok/15 text-status-ok"
                       : "bg-muted text-muted-foreground"
-                  }`}
+                  } disabled:cursor-default`}
                 >
                   {schedule.sousChefName}: {day.segundoStatus === "trabajo" ? "Trabaja ✓" : "Libre"}
                 </button>
@@ -209,8 +227,14 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
                         <button
                           key={shift}
                           type="button"
-                          onClick={() => onChange(setDayShiftChef(schedule, dateKey, shift, assigned === "jefe" ? "segundo" : "jefe"))}
-                          className="rounded-lg border border-border bg-card px-2 py-1.5 text-center text-[11px] hover:bg-accent"
+                          disabled={!isMainAdmin}
+                          onClick={() =>
+                            isMainAdmin &&
+                            onChange(setDayShiftChef(schedule, dateKey, shift, assigned === "jefe" ? "segundo" : "jefe"))
+                          }
+                          className={`rounded-lg border border-border bg-card px-2 py-1.5 text-center text-[11px] ${
+                            isMainAdmin ? "hover:bg-accent" : "cursor-default"
+                          }`}
                         >
                           <span className="block font-extrabold text-muted-foreground">{SHIFT_LABELS[shift]}</span>
                           <span className="block truncate font-bold text-foreground">
@@ -220,25 +244,27 @@ export function AppccTeamSchedule({ schedule, todayKey, onChange }: AppccTeamSch
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={day.note}
-                      onChange={(e) => onChange(setDayNote(schedule, dateKey, e.target.value))}
-                      placeholder="Nota del cambio (ej: cambio de libranza)"
-                      className="appcc-input py-1.5 text-xs"
-                    />
-                    {day.isOverridden && (
-                      <button
-                        type="button"
-                        onClick={() => onChange(clearDayOverride(schedule, dateKey))}
-                        title="Volver al horario habitual"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-secondary px-2 py-2 text-xs font-bold text-secondary-foreground"
-                      >
-                        <RotateCcw className="size-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  {isMainAdmin && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={day.note}
+                        onChange={(e) => onChange(setDayNote(schedule, dateKey, e.target.value))}
+                        placeholder="Nota del cambio (ej: cambio de libranza)"
+                        className="appcc-input py-1.5 text-xs"
+                      />
+                      {day.isOverridden && (
+                        <button
+                          type="button"
+                          onClick={() => onChange(clearDayOverride(schedule, dateKey))}
+                          title="Volver al horario habitual"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-secondary px-2 py-2 text-xs font-bold text-secondary-foreground"
+                        >
+                          <RotateCcw className="size-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

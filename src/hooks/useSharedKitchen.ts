@@ -18,6 +18,7 @@ import {
   writePendingSyncFlag,
 } from "@/lib/offline-cache";
 import {
+  adminRotateInviteCode,
   createSharedKitchen,
   fetchKitchenAccessLogs,
   fetchKitchenState,
@@ -849,6 +850,15 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
     }
   }, [isMainAdmin, kitchen, userId, userIdentity]);
 
+  const rotateInviteCode = useCallback(async (): Promise<string> => {
+    if (!kitchen) throw new Error("No hay cocina activa.");
+    const nextCode = await adminRotateInviteCode(kitchen.id);
+    const updated: KitchenInfo = { ...kitchen, inviteCode: nextCode };
+    setKitchen(updated);
+    writeCachedKitchen(userId, updated);
+    return nextCode;
+  }, [kitchen, userId]);
+
   return {
     todayKey,
     fechaTexto,
@@ -874,5 +884,6 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
     handleCreateKitchen,
     handleJoinKitchen,
     recordMemberExit,
+    rotateInviteCode,
   };
 }

@@ -99,12 +99,38 @@ async function applySchema(sql: DbSql): Promise<void> {
     ALTER TABLE public.app_users
       ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
 
+    ALTER TABLE public.app_users
+      ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;
+
+    ALTER TABLE public.app_users
+      ADD COLUMN IF NOT EXISTS temp_password_expires_at timestamptz;
+
     CREATE TABLE IF NOT EXISTS public.app_sessions (
       token_hash text PRIMARY KEY,
       user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
       created_at timestamptz NOT NULL DEFAULT now(),
       expires_at timestamptz NOT NULL
     );
+
+    ALTER TABLE public.app_sessions
+      ADD COLUMN IF NOT EXISTS user_agent text;
+
+    ALTER TABLE public.app_sessions
+      ADD COLUMN IF NOT EXISTS ip_address text;
+
+    ALTER TABLE public.app_sessions
+      ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
+
+    CREATE TABLE IF NOT EXISTS public.admin_recovery_codes (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+      code_hash text NOT NULL,
+      used_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE INDEX IF NOT EXISTS admin_recovery_codes_user_idx
+      ON public.admin_recovery_codes (user_id);
 
     CREATE INDEX IF NOT EXISTS app_sessions_user_idx
       ON public.app_sessions (user_id);
