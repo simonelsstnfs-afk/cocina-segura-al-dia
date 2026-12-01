@@ -1,10 +1,11 @@
 # scripts
 
 ## Overview
-Standalone Node.js build and asset-generation CLI scripts for the repository. This package contains self-hosted VPS build orchestration (`build-vps.mjs`) and dependency-free PNG icon generation for the PWA manifest (`generate-pwa-icons.mjs`).
+Standalone Node.js build, operational reporting, and asset-generation CLI scripts for the repository. This package contains self-hosted VPS build orchestration (`build-vps.mjs`), developer telemetry reporting (`ops-report.mjs`), and dependency-free PNG icon generation for the PWA manifest (`generate-pwa-icons.mjs`).
 
 ## Interface
 - `[build-vps.mjs:NITRO_PRESET]`: Standalone CLI script (no module exports); reads `process.env["NITRO_PRESET"]` (default `"node-server"`) and invokes the local Vite CLI (`node_modules/vite/bin/vite.js build`) via `spawnSync`.
+- `[ops-report.mjs]`: Developer CLI script (`npm.cmd run ops:report`); loads `.env.local` if present and queries `GET /api/dev/telemetry` authenticated with `Authorization: Bearer <DEV_TELEMETRY_TOKEN>` supporting `--hours=N`, `--days=N`, `--source=client|server`, `--level=error|warn|info`, `--category=X`, `--limit=N`, and `--raw`.
 - `[generate-pwa-icons.mjs:renderIcon]`: Standalone CLI script (no module exports); renders and encodes RGBA PNG icons using internal helpers `buildCrcTable()`, `crc32(bytes)`, `pngChunk(type, data)`, `encodePng(width, height, rgba)`, `distToSegment(px, py, ax, ay, bx, by)`, `blendPixel(buf, idx, r, g, b, alpha)`, and `renderIcon(size, { maskable, squareCorners })`.
 
 ## Invariants

@@ -264,6 +264,37 @@ async function applySchema(sql: DbSql): Promise<void> {
     CREATE INDEX IF NOT EXISTS push_delivery_log_kitchen_idx
       ON public.push_delivery_log (kitchen_id, sent_at);
 
+    CREATE TABLE IF NOT EXISTS public.dev_telemetry_events (
+      id bigserial PRIMARY KEY,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      source text NOT NULL CHECK (source IN ('client', 'server')),
+      level text NOT NULL CHECK (level IN ('error', 'warn', 'info')),
+      category text NOT NULL,
+      fingerprint text NOT NULL,
+      message text NOT NULL,
+      stack text,
+      route text,
+      method text,
+      status_code integer,
+      duration_ms integer,
+      user_id uuid,
+      app_version text,
+      user_agent text,
+      online boolean,
+      standalone boolean,
+      viewport text,
+      meta jsonb NOT NULL DEFAULT '{}'::jsonb
+    );
+
+    CREATE INDEX IF NOT EXISTS dev_telemetry_events_created_idx
+      ON public.dev_telemetry_events (created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS dev_telemetry_events_fingerprint_idx
+      ON public.dev_telemetry_events (fingerprint, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS dev_telemetry_events_source_level_idx
+      ON public.dev_telemetry_events (source, level, created_at DESC);
+
     -- Recover any JSONB rows that were accidentally stored as JSON string scalars
     UPDATE public.kitchen_state
     SET draft = (draft #>> '{}')::jsonb

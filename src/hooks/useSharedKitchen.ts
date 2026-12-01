@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { reportClientTelemetry } from "@/lib/dev-telemetry";
 import {
   createEmptyDraft,
   getLocalDateKey,
@@ -122,6 +123,11 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
     (payload: { draft?: DailyDraft; history?: SavedShiftRecord[]; schedule?: KitchenSchedule }) => {
       const res = saveLocalCacheState(payload, { stripHistoryPhotos: true });
       if (!res.ok) {
+        reportClientTelemetry({
+          level: "warn",
+          category: "storage_quota",
+          message: "Almacenamiento local lleno al guardar copia de seguridad",
+        });
         if (!quotaWarnedRef.current) {
           quotaWarnedRef.current = true;
           toast.warning(
@@ -129,6 +135,11 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
           );
         }
       } else if (res.quotaExceeded && res.strippedDraftPhoto) {
+        reportClientTelemetry({
+          level: "warn",
+          category: "storage_quota",
+          message: "Cuota local casi llena: copia local omitió la foto temporal",
+        });
         if (!quotaWarnedRef.current) {
           quotaWarnedRef.current = true;
           toast.warning(
@@ -161,6 +172,11 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         if (!(err instanceof KitchenSyncConflictError)) {
           throw err;
         }
+        reportClientTelemetry({
+          level: "info",
+          category: "sync_conflict_merged",
+          message: "Conflicto de estado resuelto con merge 3-way",
+        });
         const activeDay = todayKeyRef.current || getLocalDateKey(new Date());
         const remote = await fetchKitchenState(targetKitchenId, activeDay);
         if (!remote) {
@@ -298,7 +314,13 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
                   setSyncState("ok");
                   toast.success("Cambios offline sincronizados ✓");
                 }
-              } catch {
+              } catch (err) {
+                reportClientTelemetry({
+                  level: "error",
+                  category: "sync_offline_merge_error",
+                  message: err instanceof Error ? err.message : "Error al sincronizar cambios offline",
+                  stack: err instanceof Error ? err.stack : undefined,
+                });
                 if (!cancelled) {
                   setPendingOffline(true);
                   setSyncState("error");
@@ -340,9 +362,16 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
           setDraftState(local.draft);
           setHistory(local.history);
         }
-      } catch {
+      } catch (err) {
         if (cancelled) return;
         const cached = readCachedKitchen(userId);
+        reportClientTelemetry({
+          level: "error",
+          category: "sync_bootstrap_error",
+          message: err instanceof Error ? err.message : "Error cargando estado inicial de cocina",
+          stack: err instanceof Error ? err.stack : undefined,
+          meta: { hasCachedKitchen: Boolean(cached) },
+        });
         if (cached) {
           const localSchedule = readLocalSchedule();
           latestRef.current = {
@@ -416,8 +445,26 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
     const es = new EventSource(`/api/kitchen/${encodeURIComponent(kitchen.id)}/events`, {
       withCredentials: true,
     });
+    let sseErrorCount = 0;
+
+    es.addEventListener("open", () => {
+      sseErrorCount = 0;
+    });
+
+    es.addEventListener("error", () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      sseErrorCount += 1;
+      if (sseErrorCount === 3) {
+        reportClientTelemetry({
+          level: "warn",
+          category: "sse_error",
+          message: "SSE desconectado repetidamente con red activa",
+        });
+      }
+    });
 
     es.addEventListener("state_updated", (event) => {
+      sseErrorCount = 0;
       try {
         const payload = JSON.parse((event as MessageEvent<string>).data) as {
           updatedAt?: string;
@@ -556,7 +603,13 @@ export function useSharedKitchen(userId: string, userIdentity: string) {
         setPendingOffline(false);
         setSyncState("ok");
         return true;
-      } catch {
+      } catch (err) {
+        reportClientTelemetry({
+          level: "error",
+          category: "sync_save_error",
+          message: err instanceof Error ? err.message : "Error al sincronizar cambios con el servidor",
+          stack: err instanceof Error ? err.stack : undefined,
+        });
         dirtyRef.current = false;
         setPendingOffline(true);
         setSyncState("error");

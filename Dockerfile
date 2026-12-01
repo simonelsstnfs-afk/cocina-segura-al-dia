@@ -8,6 +8,9 @@ RUN npm ci
 
 COPY . .
 
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+ENV VITE_APP_VERSION=$APP_VERSION
 ENV TZ="Atlantic/Canary"
 RUN npm run build:vps
 
@@ -16,6 +19,8 @@ WORKDIR /app
 
 RUN apk add --no-cache tzdata
 
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
 ENV NODE_ENV="production"
 ENV HOST="0.0.0.0"
 ENV PORT="3000"

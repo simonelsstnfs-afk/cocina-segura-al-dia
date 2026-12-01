@@ -10,6 +10,7 @@
     "build:vps": "node scripts/build-vps.mjs",
     "start:vps": "node .output/server/index.mjs",
     "preview": "vite preview",
+    "ops:report": "node scripts/ops-report.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",

@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { signOutAccount } from "./auth-client";
+import { reportClientTelemetry } from "./dev-telemetry";
 import {
   SHOW_COOKING_CLEANING_DAYS,
   addDaysToDateKey,
@@ -853,17 +854,43 @@ export async function uploadIncidentPhoto(
   fileName: string,
   dataUrl: string,
 ): Promise<{ url: string; fileName: string }> {
-  const res = await fetch("/api/uploads", {
-    method: "POST",
-    credentials: "include",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kitchenId, fileName, dataUrl }),
-  });
+  let res: Response;
+  try {
+    res = await fetch("/api/uploads", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kitchenId, fileName, dataUrl }),
+    });
+  } catch (err) {
+    reportClientTelemetry({
+      level: "error",
+      category: "upload_photo_error",
+      message: err instanceof Error ? err.message : "Error de red al subir foto",
+      stack: err instanceof Error ? err.stack : undefined,
+    });
+    throw err;
+  }
   if (!res.ok) {
-    throw new Error(await readApiError(res, "No se pudo subir la foto de incidencia."));
+    const message = await readApiError(res, "No se pudo subir la foto de incidencia.");
+    reportClientTelemetry({
+      level: "error",
+      category: "upload_photo_error",
+      message,
+      meta: { status: res.status },
+    });
+    throw new Error(message);
   }
   const data = (await res.json()) as { url?: string; fileName?: string };
-  if (!data.url) throw new Error("Respuesta inválida al guardar la foto.");
+  if (!data.url) {
+    reportClientTelemetry({
+      level: "error",
+      category: "upload_photo_error",
+      message: "Respuesta inválida al guardar la foto.",
+      meta: { status: res.status },
+    });
+    throw new Error("Respuesta inválida al guardar la foto.");
+  }
   return { url: data.url, fileName: data.fileName || fileName };
 }
 

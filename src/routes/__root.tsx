@@ -13,6 +13,10 @@ import { Toaster } from "sonner";
 
 import appCss from "../styles.css?url";
 import { AUTH_CHANGE_EVENT } from "../lib/auth-client";
+import {
+  installGlobalTelemetryListeners,
+  reportClientTelemetry,
+} from "../lib/dev-telemetry";
 
 function NotFoundComponent() {
   return (
@@ -39,6 +43,15 @@ function NotFoundComponent() {
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
+
+  useEffect(() => {
+    reportClientTelemetry({
+      level: "error",
+      category: "react_route_error",
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+    });
+  }, [error]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -133,6 +146,11 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+
+  useEffect(() => {
+    if (import.meta.env.MODE === "test") return;
+    return installGlobalTelemetryListeners();
+  }, []);
 
   useEffect(() => {
     if (import.meta.env.MODE === "test") return;

@@ -38,6 +38,9 @@ Core domain logic, standalone REST/SSE synchronization helpers, cookie session c
   - Functions: `fetchAuthConfig`, `fetchCurrentUser`, `signInWithPassword`, `signUpWithPassword`, `changeOwnPassword`, `fetchActiveSessions`, `revokeOtherSessions`, `fetchRecoveryCodesStatus`, `regenerateRecoveryCodes`, `recoverAccountWithCode`, `signOutAccount`
 - **`error-capture.ts`**:
   - Functions: `describeError`, `consumeLastCapturedError`
+- **`dev-telemetry.ts`**:
+  - Types: `ClientTelemetryLevel`, `ClientTelemetryInput`
+  - Functions: `reportClientTelemetry`, `installGlobalTelemetryListeners`, `resetClientTelemetryForTests` (fire-and-forget `POST /api/telemetry` collector with browser noise filter, 30s deduplication, 10/min cap, and offline queue flush on `online`, 100% invisible in UI)
 - **`error-page.ts`**:
   - Functions: `renderErrorPage`
 - **`periodic-tasks.ts`**:

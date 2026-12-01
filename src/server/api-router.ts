@@ -5,6 +5,7 @@ import {
   normalizeDailyArchiveRecord,
   type DailyArchiveRecord,
 } from "@/lib/daily-archive";
+import { describeError } from "@/lib/error-capture";
 import { isValidDateKey } from "@/lib/date-keys";
 import {
   formatUserIdentity,
@@ -48,6 +49,16 @@ import {
   subscribeKitchenEvents,
   type KitchenRealtimeEvent,
 } from "./realtime";
+import {
+  isTelemetryIngestRateLimited,
+  normalizeClientTelemetryPayload,
+  queryDevTelemetryReport,
+  recordServerTelemetryEvent,
+  recordTelemetryEvent,
+  verifyDevTelemetryToken,
+  type TelemetryLevel,
+  type TelemetrySource,
+} from "./telemetry";
 import { getCanaryNow } from "./timezone";
 import { readIncidentImage, saveIncidentImage } from "./uploads";
 
@@ -271,59 +282,192 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
+  const startedAt = Date.now();
+  const userAgent = request.headers.get("user-agent") ?? "";
+  const skipAutoObserve =
+    pathname === "/api/telemetry" ||
+    pathname.startsWith("/api/dev/telemetry") ||
+    pathname === "/api/health" ||
+    /\/events$/.test(pathname);
 
   try {
-    if (pathname === "/api/health" && method === "GET") {
-      if (!isDatabaseConfigured()) {
-        return jsonResponse({ ok: false, db: "unconfigured" }, 503);
+    const response = await dispatchApiRequest(request, url, pathname, method, userAgent);
+    if (!skipAutoObserve && !process.env["VITEST"]) {
+      const durationMs = Date.now() - startedAt;
+      if (response.status >= 500) {
+        void recordServerTelemetryEvent({
+          level: "error",
+          category: "api_5xx",
+          message: `${method} ${pathname} -> ${response.status}`,
+          route: pathname,
+          method,
+          statusCode: response.status,
+          durationMs,
+          userAgent,
+        });
+      } else if (response.status === 403) {
+        void recordServerTelemetryEvent({
+          level: "warn",
+          category: "api_403",
+          message: `${method} ${pathname} -> 403`,
+          route: pathname,
+          method,
+          statusCode: 403,
+          durationMs,
+          userAgent,
+        });
+      } else if (durationMs >= 1500) {
+        void recordServerTelemetryEvent({
+          level: "warn",
+          category: "api_slow",
+          message: `Slow API ${method} ${pathname} (${durationMs}ms)`,
+          route: pathname,
+          method,
+          statusCode: response.status,
+          durationMs,
+          userAgent,
+        });
       }
-      await ensureSchema();
-      const sql = getSql();
-      await sql`SELECT 1`;
-      return jsonResponse({
-        ok: true,
-        db: "ok",
-        timezone: process.env["TZ"]?.trim() || "Atlantic/Canary",
-        canary: getCanaryNow(),
+    }
+    return response;
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return errorResponse(err.message, 413);
+    }
+    console.error("[api] Error procesando petición:", pathname, err);
+    if (!skipAutoObserve && !process.env["VITEST"]) {
+      void recordServerTelemetryEvent({
+        level: "error",
+        category: "api_exception",
+        message: err instanceof Error ? err.message : String(err),
+        stack: describeError(err),
+        route: pathname,
+        method,
+        statusCode: 500,
+        durationMs: Date.now() - startedAt,
+        userAgent,
       });
     }
+    return errorResponse("Error interno del servidor.", 500);
+  }
+}
 
-    if (pathname === "/api/push/public-key" && method === "GET") {
-      return jsonResponse({ publicKey: getVapidPublicKey() });
-    }
-
+async function dispatchApiRequest(
+  request: Request,
+  url: URL,
+  pathname: string,
+  method: string,
+  userAgent: string,
+): Promise<Response> {
+  if (pathname === "/api/health" && method === "GET") {
     if (!isDatabaseConfigured()) {
-      return errorResponse("Base de datos no configurada en el servidor.", 503);
+      return jsonResponse({ ok: false, db: "unconfigured" }, 503);
     }
-
     await ensureSchema();
     const sql = getSql();
-    const ip = getClientIp(request);
+    await sql`SELECT 1`;
+    return jsonResponse({
+      ok: true,
+      db: "ok",
+      timezone: process.env["TZ"]?.trim() || "Atlantic/Canary",
+      canary: getCanaryNow(),
+    });
+  }
 
-    const userAgent = request.headers.get("user-agent") ?? "";
+  if (pathname === "/api/push/public-key" && method === "GET") {
+    return jsonResponse({ publicKey: getVapidPublicKey() });
+  }
 
-    if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
-      const allowEmptyBody =
-        pathname === "/api/auth/logout" ||
-        pathname === "/api/push/unsubscribe" ||
-        pathname === "/api/auth/sessions/revoke-others" ||
-        /^\/api\/kitchen\/[^/]+\/invite-code\/rotate$/.test(pathname) ||
-        (method === "DELETE" && /^\/api\/kitchen\/[^/]+\/members\/[^/]+$/.test(pathname));
-      const csrfCheck = validateMutationRequest(request, { allowEmptyBody });
-      if (!csrfCheck.ok) {
-        logSecurityEvent(
-          "csrf_rejected",
-          {
-            ip,
-            path: pathname,
-            method,
-            reason: csrfCheck.reason,
-          },
-          "warn",
-        );
-        return errorResponse(csrfCheck.error, csrfCheck.status);
-      }
+  if (!isDatabaseConfigured()) {
+    return errorResponse("Base de datos no configurada en el servidor.", 503);
+  }
+
+  await ensureSchema();
+  const sql = getSql();
+  const ip = getClientIp(request);
+
+  if (pathname === "/api/dev/telemetry" && method === "GET") {
+    const tokenCheck = verifyDevTelemetryToken(request);
+    if (!tokenCheck.ok) {
+      return errorResponse(
+        tokenCheck.status === 404
+          ? "Ruta API no encontrada."
+          : "Token de desarrollador no válido.",
+        tokenCheck.status,
+      );
     }
+    const rawHours = Number(url.searchParams.get("hours") ?? "24");
+    const rawLimit = Number(url.searchParams.get("limit") ?? "50");
+    const sourceParam = url.searchParams.get("source");
+    const levelParam = url.searchParams.get("level");
+    const categoryParam = url.searchParams.get("category")?.trim() || undefined;
+    const source: TelemetrySource | undefined =
+      sourceParam === "client" || sourceParam === "server" ? sourceParam : undefined;
+    const level: TelemetryLevel | undefined =
+      levelParam === "error" || levelParam === "warn" || levelParam === "info"
+        ? levelParam
+        : undefined;
+    const hours = Number.isFinite(rawHours) ? rawHours : 24;
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
+
+    return jsonResponse(
+      await queryDevTelemetryReport(sql, {
+        hours,
+        limit,
+        source,
+        level,
+        category: categoryParam,
+      }),
+    );
+  }
+
+  if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+    const allowEmptyBody =
+      pathname === "/api/auth/logout" ||
+      pathname === "/api/push/unsubscribe" ||
+      pathname === "/api/auth/sessions/revoke-others" ||
+      /^\/api\/kitchen\/[^/]+\/invite-code\/rotate$/.test(pathname) ||
+      (method === "DELETE" && /^\/api\/kitchen\/[^/]+\/members\/[^/]+$/.test(pathname));
+    const csrfCheck = validateMutationRequest(request, { allowEmptyBody });
+    if (!csrfCheck.ok) {
+      logSecurityEvent(
+        "csrf_rejected",
+        {
+          ip,
+          path: pathname,
+          method,
+          reason: csrfCheck.reason,
+        },
+        "warn",
+      );
+      return errorResponse(csrfCheck.error, csrfCheck.status);
+    }
+  }
+
+  if (pathname === "/api/telemetry" && method === "POST") {
+    if (isTelemetryIngestRateLimited(ip)) {
+      return jsonResponse({ ok: false, error: "rate_limited" }, 429);
+    }
+    const body = await readJsonBody(request, 8 * 1024);
+    const normalized = normalizeClientTelemetryPayload(body);
+    if (!normalized) {
+      return errorResponse("Payload de telemetría no válido.", 400);
+    }
+    let userId: string | null = null;
+    try {
+      const ctx = await requireAuthUser(sql, request);
+      userId = ctx?.user.id ?? null;
+    } catch {
+      userId = null;
+    }
+    await recordTelemetryEvent(sql, {
+      ...normalized,
+      source: "client",
+      userId,
+      userAgent: userAgent.slice(0, 240),
+    });
+    return jsonResponse({ ok: true }, 202);
+  }
 
     // --- AUTH ROUTES ---
     if (pathname === "/api/auth/config" && method === "GET") {
@@ -1963,12 +2107,5 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       }
     }
 
-    return errorResponse("Ruta API no encontrada.", 404);
-  } catch (err) {
-    if (err instanceof PayloadTooLargeError) {
-      return errorResponse(err.message, 413);
-    }
-    console.error("[api] Error procesando petición:", pathname, err);
-    return errorResponse("Error interno del servidor.", 500);
-  }
+  return errorResponse("Ruta API no encontrada.", 404);
 }
